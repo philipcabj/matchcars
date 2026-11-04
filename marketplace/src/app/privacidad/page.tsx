@@ -23,7 +23,7 @@ const SECTIONS = [
   {
     title: "3. Cómo usamos tu información",
     content:
-      "Solo usaremos tus datos personales cuando la ley nos lo permita. Más comúnmente, usaremos tus datos personales en las siguientes circunstancias: Para registrarte como nuevo cliente, para procesar y entregar tu pedido (incluyendo gestionar pagos, tarifas y cargos), y para gestionar nuestra relación contigo.",
+      "Solo usaremos tus datos personales cuando la ley nos lo permita. Más comúnmente, usaremos tus datos personales en las siguientes circunstancias: Para registrarte como nuevo cliente, para procesar y entregar tu pedido (incluyendo gestionar pagos, tarifas y cargos), y para gestionar nuestra relación contigo. También podemos enviarte por email novedades de MatchCars, como autos que bajaron de precio o herramientas para vender el tuyo. Podés dejar de recibirlas cuando quieras, sin costo, desde el link «Dejar de recibir novedades» al pie de cada mail.",
   },
   {
     title: "4. Seguridad de los datos",
@@ -51,7 +51,7 @@ export default function PrivacidadPage() {
   return (
     <main className="mx-auto max-w-2xl px-6 py-12">
       <h1 className="text-2xl font-extrabold">Política de privacidad</h1>
-      <p className="mt-1 text-sm text-muted-foreground">Última actualización: 24 de agosto de 2026</p>
+      <p className="mt-1 text-sm text-muted-foreground">Última actualización: 4 de noviembre de 2026</p>
 
       <div className="mt-8 flex flex-col gap-7">
         {SECTIONS.map((s) => (

@@ -38,7 +38,7 @@ export default function PrivacyScreen() {
 
         <Section 
           title="3. Cómo usamos tu información" 
-          content="Solo usaremos tus datos personales cuando la ley nos lo permita. Más comúnmente, usaremos tus datos personales en las siguientes circunstancias: Para registrarte como nuevo cliente, para procesar y entregar tu pedido (incluyendo gestionar pagos, tarifas y cargos), y para gestionar nuestra relación contigo." 
+          content="Solo usaremos tus datos personales cuando la ley nos lo permita. Más comúnmente, usaremos tus datos personales en las siguientes circunstancias: Para registrarte como nuevo cliente, para procesar y entregar tu pedido (incluyendo gestionar pagos, tarifas y cargos), y para gestionar nuestra relación contigo. También podemos enviarte por email novedades de MatchCars, como autos que bajaron de precio o herramientas para vender el tuyo. Podés dejar de recibirlas cuando quieras, sin costo, desde el link «Dejar de recibir novedades» al pie de cada mail." 
         />
 
         <Section 

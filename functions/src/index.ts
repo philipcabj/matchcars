@@ -28,6 +28,9 @@ export { notifyOnVehiclePublished, sellerStalePush, maintainLikesCount } from ".
 // Mail "tu portal está activo" al pasar de gratis a pago (functions/src/portalWelcome.ts).
 export { sendPortalWelcomeEmail } from "./portalWelcome";
 
+// Mails de reactivación para usuarios inactivos (apagados salvo config/reengagement.enabled).
+export { sendReengagementEmails, reengagementUnsubscribe } from "./reengagement";
+
 // Cobro de seña por QR — Fase 1: conexión de Mercado Pago del vendedor (functions/src/mercadoPago.ts).
 export { mpOAuthStart, mpOAuthCallback, mpDisconnect, mpRefreshTokens } from "./mercadoPago";
 // Fase 2: generar el cobro de seña, webhook de MP y devolución (functions/src/senaPayments.ts).
