@@ -68,6 +68,11 @@ function utm(url: string, group: Group): string {
   return `${url}${url.includes("?") ? "&" : "?"}utm_source=email&utm_medium=reactivacion&utm_campaign=grupo_${group.toLowerCase()}`;
 }
 
+// Link que abre la app en el celular (o la tienda) y la web en la compu, vía matchcars.app/abrir.
+function openApp(group: Group, appPath: string, web: string): string {
+  return utm(`${APP_URL}/abrir?p=${encodeURIComponent(appPath)}&web=${encodeURIComponent(web)}`, group);
+}
+
 export function unsubscribeUrl(uid: string, token: string, reason: "baja" | "compre" = "baja"): string {
   return `${UNSUB_URL}?u=${encodeURIComponent(uid)}&t=${encodeURIComponent(token)}&r=${reason}`;
 }
@@ -164,6 +169,19 @@ function hello(name: string): string {
   return name ? `Hola, ${escapeHtml(name)} 👋` : "Hola 👋";
 }
 
+// Versión en texto plano del mail (los mails solo en HTML suman puntos de spam).
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<head[\s\S]*?<\/head>/i, "")
+    .replace(/<img[^>]*>/gi, "")
+    .replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, label: string) => `${label.replace(/<[^>]+>/g, "").trim()}: ${href.replace(/&amp;/g, "&")}\n`)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|h1|tr|div)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n\n");
+}
+
 export interface Built {
   subject: string;
   html: string;
@@ -191,7 +209,7 @@ export function buildMail(
             `<table width="100%" cellpadding="0" cellspacing="0" style="margin:4px 0 16px;">${step(1, "Tu presupuesto")}${step(2, "Tu provincia")}${step(3, "Año y kilómetros que aceptás")}</table>` +
             `<p style="margin:0 0 16px;padding:12px 14px;border:2px solid #fde3cc;background:#fff8f2;border-radius:12px;font-size:14.5px;color:#333;">✨ <strong style="color:${ACCENT};">100% para vos</strong> · Así ves en cada auto cuánto encaja con lo que pediste.</p>`,
         ) +
-          buttons(btn(utm(APP_URL, "A"), "Armar mi búsqueda")) +
+          buttons(btn(openApp("A", "", "/autos"), "Armar mi búsqueda")) +
           stores("¿No tenés la app?"),
         unsub,
       ),
@@ -201,7 +219,7 @@ export function buildMail(
   if (group === "B") {
     const first = ctx.drops[0];
     const car = (d: PriceDrop) => `<tr><td style="padding:6px 0;">
-      <a href="${utm(`${APP_URL}/car/${d.id}`, "B")}" style="text-decoration:none;color:inherit;">
+      <a href="${openApp("B", `car/${d.id}`, `/car/${d.id}`)}" style="text-decoration:none;color:inherit;">
       <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #eceef2;border-radius:12px;overflow:hidden;"><tr>
         <td style="width:120px;padding:0;"><img src="${escapeHtml(d.cover)}" width="120" height="100" alt="${escapeHtml(d.title)}" style="display:block;width:120px;height:100px;object-fit:cover;border:0;" /></td>
         <td style="padding:10px 14px;vertical-align:top;">
@@ -221,7 +239,7 @@ export function buildMail(
             p(`Hay ${ctx.publishedCount} autos publicados en MatchCars y algunos ahora están más baratos:`) +
             `<table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 12px;">${ctx.drops.map(car).join("")}</table>`,
         ) +
-          buttons(btn(utm(`${APP_URL}/autos`, "B"), `Ver los ${ctx.publishedCount} autos`)) +
+          buttons(btn(openApp("B", "", "/autos"), `Ver los ${ctx.publishedCount} autos`)) +
           stores("Escribile al vendedor desde la app:"),
         unsub,
       ),
@@ -238,7 +256,7 @@ export function buildMail(
             p(`Hace un tiempo que no pasás por MatchCars. Si todavía estás buscando, hay ${ctx.publishedCount} autos publicados de particulares y agencias verificadas, y la app te dice cuánto coincide cada uno con lo que querés.`) +
             p("Si ya lo encontraste, avisanos y no te escribimos más."),
         ) +
-          buttons(btn(utm(`${APP_URL}/autos`, "C"), "Sí, mostrame autos") + btn(unsubscribeUrl(ctx.uid, ctx.token, "compre"), "Ya compré, gracias", true)) +
+          buttons(btn(openApp("C", "", "/autos"), "Sí, mostrame autos") + btn(unsubscribeUrl(ctx.uid, ctx.token, "compre"), "Ya compré, gracias", true)) +
           `<tr><td style="padding:0 36px 20px;text-align:center;font-size:13px;color:#888;">¿Y el que tenías? <a href="${utm(`${APP_URL}/tasador`, "C")}" style="color:${ACCENT};font-weight:600;text-decoration:none;">Fijate cuánto vale gratis</a></td></tr>`,
         unsub,
       ),
@@ -258,7 +276,7 @@ export function buildMail(
           `<table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px;"><tr>${cell("Mínimo", "USD 18.305")}${cell("Promedio", "USD 21.171", true)}${cell("Máximo", "USD 23.911")}</tr></table>` +
           p("Si lo querés vender, publicarlo es gratis y lo ven compradores en la app y en matchcars.app.") +
           `<p style="margin:0 0 6px;font-size:12px;color:#aaa;">Es una estimación, no una tasación oficial.</p>`,
-      ) + buttons(btn(utm(`${APP_URL}/tasador`, "D"), "Tasar mi auto") + btn(utm(APP_URL, "D"), "Publicar gratis", true)),
+      ) + buttons(btn(utm(`${APP_URL}/tasador`, "D"), "Tasar mi auto") + btn(openApp("D", "add-car", "/"), "Publicar gratis", true)),
       unsub,
     ),
   };
@@ -308,6 +326,7 @@ export const sendReengagementEmails = onSchedule(
           message: {
             subject: mail.subject,
             html: mail.html,
+            text: htmlToText(mail.html),
             headers: { "List-Unsubscribe": `<${unsub}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
           },
           reengagementGroup: group,
