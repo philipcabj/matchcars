@@ -2,7 +2,7 @@
   "expo": {
     "name": "Matchcars",
     "slug": "matchcars",
-    "version": "1.8.6",
+    "version": "1.9.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "matchcars",
@@ -18,7 +18,7 @@
       "supportsTablet": false,
       "bundleIdentifier": "com.matchcars.app",
       "associatedDomains": ["applinks:matchcars.app"],
-      "buildNumber": "1.8.6",
+      "buildNumber": "1.9.0",
       "googleServicesFile": "./GoogleService-Info.plist",
       "newArchEnabled": true,
       "infoPlist": {
@@ -70,7 +70,7 @@
         }
       ],
       "newArchEnabled": true,
-      "versionCode": 46,
+      "versionCode": 50,
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/icon.png"

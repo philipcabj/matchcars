@@ -1,4 +1,5 @@
 // components/CarCard.tsx
+import { BODY_TYPE_IMAGES, BodyType } from "@/config/bodyTypes";
 import { useCompare } from "@/contexts/CompareContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { usePriceSuggestion } from "@/hooks/usePriceSuggestion";
@@ -136,6 +137,18 @@ export function CarCard({ vehicle, liked = false, likeDisabled = false, onToggle
   };
 
   // Helper to render Trust Badge
+  // Etiqueta con la ilustración y el tipo de carrocería (ver config/bodyTypes.ts).
+  const renderBodyTypeBadge = () => {
+    const bt = vehicle.bodyType as BodyType | undefined;
+    if (!bt || !BODY_TYPE_IMAGES[bt]) return null;
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5, marginTop: 5, alignSelf: "flex-start", backgroundColor: theme.inputBackground, borderRadius: 999, paddingVertical: 2, paddingLeft: 3, paddingRight: 9 }}>
+        <RNImage source={BODY_TYPE_IMAGES[bt]} style={{ width: 30, height: 15 }} resizeMode="contain" />
+        <Text style={{ color: theme.text, fontSize: 11, fontWeight: "700" }}>{bt}</Text>
+      </View>
+    );
+  };
+
   const renderTrustBadge = () => {
       // Priority: Agency -> Rating -> TrustLevel
       const isAgency = canHavePublicAgencyPage(vehicle.userPlan);
@@ -287,6 +300,7 @@ export function CarCard({ vehicle, liked = false, likeDisabled = false, onToggle
             <Text style={{ color: theme.subtext, marginTop: compact ? 2 : 4, fontSize: compact ? 12 : 14 }}>
               {vehicle.location?.province || vehicle.province || "Ubicación no disponible"}{timeAgo ? ` • ${timeAgo}` : ""}
             </Text>
+            {!compact && renderBodyTypeBadge()}
             {matchScore !== undefined && matchScore > 0 && (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginTop: 4 }}>
                 <Ionicons name="sparkles" size={10} color={theme.accent} />
@@ -527,6 +541,7 @@ export function CarCard({ vehicle, liked = false, likeDisabled = false, onToggle
             <Text style={{ color: theme.subtext, marginTop: compact ? 2 : 4, fontSize: compact ? 12 : 14 }}>
               {vehicle.location?.province || vehicle.province || "Ubicación no disponible"}{timeAgo ? ` • ${timeAgo}` : ""}
             </Text>
+            {!compact && renderBodyTypeBadge()}
             {matchScore !== undefined && matchScore > 0 && (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginTop: 4 }}>
                 <Ionicons name="sparkles" size={10} color={theme.accent} />

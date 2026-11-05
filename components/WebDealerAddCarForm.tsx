@@ -9,6 +9,7 @@ import { CustomAlert } from "@/components/CustomAlert";
 import { Header } from "@/components/Header";
 import { SelectionModal } from "@/components/SelectionModal";
 import { WebContainer } from "@/components/WebContainer";
+import { BODY_TYPE_OPTIONS } from "@/config/bodyTypes";
 import { CAR_MODELS_AR } from "@/config/carModelsAr";
 import { CITY_OPTIONS_BY_PROVINCE, PROVINCES } from "@/config/locations";
 import { useAuth } from "@/contexts/AuthContext";
@@ -80,6 +81,7 @@ export function WebDealerAddCarForm() {
   const [km, setKm] = useState("");
   const [fuelType, setFuelType] = useState("");
   const [gearbox, setGearbox] = useState("");
+  const [bodyType, setBodyType] = useState("");
   const [description, setDescription] = useState("");
   const [province, setProvince] = useState(sellerProfile?.province || "");
   const [city, setCity] = useState(sellerProfile?.city || "");
@@ -90,6 +92,7 @@ export function WebDealerAddCarForm() {
   const [yearOpen, setYearOpen] = useState(false);
   const [fuelOpen, setFuelOpen] = useState(false);
   const [gearboxOpen, setGearboxOpen] = useState(false);
+  const [bodyTypeOpen, setBodyTypeOpen] = useState(false);
   const [provinceOpen, setProvinceOpen] = useState(false);
   const [cityOpen, setCityOpen] = useState(false);
 
@@ -405,6 +408,7 @@ export function WebDealerAddCarForm() {
         km: kmNum,
         fuelType: fuelType || null,
         gearbox: gearbox || null,
+        bodyType: bodyType || null,
         doors: null,
         description: description || null,
 
@@ -662,6 +666,18 @@ export function WebDealerAddCarForm() {
             value={gearbox}
             onSelect={(g) => setGearbox(g)}
             onClose={() => setGearboxOpen(false)}
+            searchable={false}
+            variant="inline"
+          />
+
+          <SelectField label="Tipo de carrocería" value={bodyType} placeholder="Seleccionar" onPress={() => setBodyTypeOpen(true)} theme={theme} />
+          <SelectionModal
+            visible={bodyTypeOpen}
+            title="Seleccionar tipo de carrocería"
+            options={[...BODY_TYPE_OPTIONS]}
+            value={bodyType}
+            onSelect={(bt) => setBodyType(bt)}
+            onClose={() => setBodyTypeOpen(false)}
             searchable={false}
             variant="inline"
           />

@@ -46,6 +46,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { G, Path, Svg } from "react-native-svg";
 import { captureRef } from "react-native-view-shot";
 import { CAR_MODELS_AR } from "../../config/carModelsAr";
+import { BODY_TYPE_OPTIONS } from "../../config/bodyTypes";
 type InputProps = {
   label: string;
   value: string;
@@ -427,6 +428,8 @@ export default function AddCarScreen() {
   const [provinceOpen, setProvinceOpen] = useState(false);
   const [fuelType, setFuelType] = useState("");
   const [gearbox, setGearbox] = useState("");
+  const [bodyType, setBodyType] = useState("");
+  const [bodyTypeOpen, setBodyTypeOpen] = useState(false);
   // Sin formato forzado a propósito: hay patentes viejas (ABC123) y Mercosur
   // (AB123CD) en circulación — mismo criterio que el portal
   // (components/VehicleForm.tsx). Hace falta para el boleto de
@@ -539,6 +542,7 @@ export default function AddCarScreen() {
                             setGallery(draft.gallery || []);
                             setFuelType(draft.fuelType || "");
                             setGearbox(draft.gearbox || "");
+                            setBodyType(draft.bodyType || "");
                             setAcceptsFinancing(draft.acceptsFinancing || false);
                             setSingleOwner(draft.singleOwner || false);
                             setServiceRecords(draft.serviceRecords || false);
@@ -592,7 +596,7 @@ export default function AddCarScreen() {
     const saveDraft = async () => {
         const draftData = {
             brand, model, version, year, price, currency, km, province, city,
-            coverImage, coverLocalUri, gallery, fuelType, gearbox,
+            coverImage, coverLocalUri, gallery, fuelType, gearbox, bodyType,
             acceptsFinancing,
             singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty,
             details, sellingReason, negotiablePrice, immediateDelivery, acceptsTradeIn, tradeInWanted,
@@ -609,7 +613,7 @@ export default function AddCarScreen() {
     return () => clearTimeout(timeout);
   }, [
     brand, model, version, year, price, currency, km, province, city,
-    coverImage, coverLocalUri, gallery, fuelType, gearbox,
+    coverImage, coverLocalUri, gallery, fuelType, gearbox, bodyType,
     acceptsFinancing,
     singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty,
     details, sellingReason, negotiablePrice, immediateDelivery, acceptsTradeIn, tradeInWanted,
@@ -2215,6 +2219,7 @@ export default function AddCarScreen() {
         licensePlate: licensePlate.trim() || null,
         fuelType: fuelType || null,
         gearbox: gearbox || null,
+        bodyType: bodyType || null,
         doors: null,
         description: details || null,
         
@@ -2613,6 +2618,23 @@ export default function AddCarScreen() {
                 onSelect={(fo) => setFuelType(fo)}
                 onClose={() => setFuelOpen(false)}
                 value={fuelType}
+                searchable={false}
+                variant="inline"
+              />
+            </View>
+
+            <View style={{ marginBottom: 12 }}>
+              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Tipo de carrocería</Text>
+              <TouchableOpacity onPress={() => { Keyboard.dismiss(); setBodyTypeOpen(true); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground }}>
+                <Text style={{ color: theme.inputText, fontWeight: bodyType ? "700" : "400" }}>{bodyType || "Seleccionar"}</Text>
+              </TouchableOpacity>
+              <SelectionModal
+                visible={bodyTypeOpen}
+                title="Seleccionar tipo de carrocería"
+                options={[...BODY_TYPE_OPTIONS]}
+                onSelect={(bt) => setBodyType(bt)}
+                onClose={() => setBodyTypeOpen(false)}
+                value={bodyType}
                 searchable={false}
                 variant="inline"
               />

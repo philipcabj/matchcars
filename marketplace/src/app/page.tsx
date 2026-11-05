@@ -28,6 +28,8 @@ export async function generateMetadata({ searchParams }: { searchParams: Promise
     !asString(sp.province) &&
     !asString(sp.city) &&
     !asString(sp.fuelType) &&
+    !asString(sp.bodyType) &&
+    !asString(sp.electric) &&
     !asString(sp.minPrice) &&
     !asString(sp.maxPrice) &&
     !asString(sp.minYear) &&
@@ -63,6 +65,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     province: asString(sp.province),
     city: asString(sp.city),
     fuelType: asString(sp.fuelType),
+    bodyType: asString(sp.bodyType),
+    electric: asFlag(sp.electric),
     minPrice: asNumber(sp.minPrice),
     maxPrice: asNumber(sp.maxPrice),
     minYear: asNumber(sp.minYear),
@@ -84,7 +88,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
 
   // Solo se registra cuando la persona realmente buscó/filtró algo — no en
   // cada visita a la home sin parámetros.
-  if (filters.q || filters.brand || filters.province || filters.city || filters.fuelType || filters.minPrice || filters.maxPrice || filters.minYear || filters.maxYear || filters.financing || filters.tradeIn) {
+  if (filters.q || filters.brand || filters.province || filters.city || filters.fuelType || filters.bodyType || filters.electric || filters.minPrice || filters.maxPrice || filters.minYear || filters.maxYear || filters.financing || filters.tradeIn) {
     logSearchEvent(filters.q, filters, total);
   }
 
@@ -95,6 +99,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     if (filters.province) params.set("province", filters.province);
     if (filters.city) params.set("city", filters.city);
     if (filters.fuelType) params.set("fuelType", filters.fuelType);
+    if (filters.bodyType) params.set("bodyType", filters.bodyType);
+    if (filters.electric) params.set("electric", "1");
     if (filters.minPrice) params.set("minPrice", String(filters.minPrice));
     if (filters.maxPrice) params.set("maxPrice", String(filters.maxPrice));
     if (filters.minYear) params.set("minYear", String(filters.minYear));
@@ -112,6 +118,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     province: filters.province,
     city: filters.city,
     fuelType: filters.fuelType,
+    bodyType: filters.bodyType,
+    electric: filters.electric ? "1" : undefined,
     minPrice: filters.minPrice ? String(filters.minPrice) : undefined,
     maxPrice: filters.maxPrice ? String(filters.maxPrice) : undefined,
     minYear: filters.minYear ? String(filters.minYear) : undefined,

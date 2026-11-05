@@ -1,13 +1,20 @@
-// Formulario GET simple, sin JS — el navegador arma la URL con los filtros
+// Formulario GET simple — el navegador arma la URL con los filtros
 // (?brand=...&province=...) y Next.js la resuelve server-side en page.tsx.
-// A propósito no es un client component: nada acá necesita interactividad.
+// Es client component solo por el selector de tipo de carrocería, que
+// auto-envía el form al tocar un chip (los demás campos siguen requiriendo
+// el botón "Buscar", igual que antes).
 //
 // En mobile (<sm) los campos ocupan todo el ancho, apilados como un
 // formulario prolijo; desde sm para arriba vuelve al layout original de una
 // fila con wrap. Los pares año/precio usan `sm:contents` para que el div que
 // los agrupa (necesario para que se vean lado a lado en mobile) desaparezca
 // del layout en pantallas grandes, sin duplicar el resto del componente.
+"use client";
+
+import { BodyTypeIcon } from "@/components/BodyTypeIcon";
+import { BODY_TYPE_OPTIONS, ELECTRIC_CHIP_IMAGE_PATH, ELECTRIC_CHIP_LABEL } from "@/lib/bodyTypes";
 import Link from "next/link";
+import { useRef, useState } from "react";
 
 const FUEL_OPTIONS = ["Nafta", "Diésel", "Híbrido", "Eléctrico", "GNC"];
 
@@ -34,6 +41,8 @@ export function FilterBar({
     province?: string;
     city?: string;
     fuelType?: string;
+    bodyType?: string;
+    electric?: string;
     minPrice?: string;
     maxPrice?: string;
     minYear?: string;
@@ -42,8 +51,77 @@ export function FilterBar({
     tradeIn?: string;
   };
 }) {
+  // Cada tipo se prende/apaga individualmente (tocar el que ya está
+  // seleccionado lo deselecciona) — mismo comportamiento que la app. Un
+  // <input type="radio"> nativo no soporta "destildarse a sí mismo", por
+  // eso el valor real que viaja en el form es un input oculto controlado
+  // por este estado, y los botones son solo la UI.
+  const [bodyType, setBodyType] = useState(current.bodyType ?? "");
+  // Placa "Eléctrico": filtro aparte (eléctricos + híbridos), combinable con un tipo.
+  const [electric, setElectric] = useState(current.electric === "1");
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function submitNextFrame() {
+    // El input oculto recién toma el nuevo value en el próximo render;
+    // requestSubmit ya en ese mismo tick vería el valor viejo.
+    requestAnimationFrame(() => formRef.current?.requestSubmit());
+  }
+
+  function toggleBodyType(bt: string) {
+    setBodyType(bodyType === bt ? "" : bt);
+    submitNextFrame();
+  }
+
+  function toggleElectric() {
+    setElectric(!electric);
+    submitNextFrame();
+  }
+
+  const plate = (selected: boolean) =>
+    `flex aspect-[2] w-full items-center justify-center rounded-lg border-2 p-1 shadow-sm ${
+      selected ? "border-accent bg-[#fff4ea]" : "border-transparent bg-white"
+    }`;
+
   return (
-    <form method="get" action={action} className="flex flex-wrap items-end gap-3 rounded-2xl border border-border bg-card p-4">
+    <form ref={formRef} method="get" action={action} className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-4">
+      <div className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+        Tipo de carrocería
+        <input type="hidden" name="bodyType" value={bodyType} />
+        <input type="hidden" name="electric" value={electric ? "1" : ""} />
+        <div className="grid w-full grid-cols-3 gap-2 sm:grid-cols-6">
+          {BODY_TYPE_OPTIONS.map((bt) => {
+            const selected = bodyType === bt;
+            return (
+              <button
+                type="button"
+                key={bt}
+                onClick={() => toggleBodyType(bt)}
+                className={`flex flex-col items-center gap-1 rounded-lg px-1 py-1 ${selected ? "text-accent" : "text-foreground"}`}
+              >
+                <span className={plate(selected)}>
+                  <BodyTypeIcon type={bt} />
+                </span>
+                <span className="text-[11px] font-semibold">{bt}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={toggleElectric}
+            className={`flex flex-col items-center gap-1 rounded-lg px-1 py-1 ${electric ? "text-accent" : "text-foreground"}`}
+          >
+            <span className={plate(electric)}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={ELECTRIC_CHIP_IMAGE_PATH} alt={ELECTRIC_CHIP_LABEL} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+            </span>
+            <span className="text-[11px] font-semibold">{ELECTRIC_CHIP_LABEL}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="h-px bg-border" />
+
+      <div className="flex flex-wrap items-end gap-3">
       <label className="flex w-full flex-col gap-1 text-xs font-medium text-muted-foreground">
         Buscar
         <input
@@ -180,6 +258,8 @@ export function FilterBar({
         current.province ||
         current.city ||
         current.fuelType ||
+        current.bodyType ||
+        current.electric ||
         current.minPrice ||
         current.maxPrice ||
         current.minYear ||
@@ -190,6 +270,7 @@ export function FilterBar({
           Limpiar filtros
         </Link>
       )}
+      </div>
     </form>
   );
 }

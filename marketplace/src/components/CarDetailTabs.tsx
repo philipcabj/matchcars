@@ -146,6 +146,7 @@ export function CarDetailTabs({ vehicle, reviews }: { vehicle: PublicVehicle; re
               <SpecRow label="Modelo" value={vehicle.model} />
               <SpecRow label="Versión" value={vehicle.version} />
               <SpecRow label="Año" value={vehicle.year ? String(vehicle.year) : ""} />
+              <SpecRow label="Tipo de carrocería" value={vehicle.bodyType} />
               <SpecRow label="Motor" value={vehicle.engine} />
               <SpecRow label="Combustible" value={vehicle.fuelType} />
               <SpecRow label="Caja" value={vehicle.gearbox} />

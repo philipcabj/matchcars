@@ -1,3 +1,4 @@
+import { BodyTypeIcon } from "@/components/BodyTypeIcon";
 import { BuyerPreferencesModal } from "@/components/BuyerPreferencesModal";
 import { CarCard } from "@/components/cards/carcard";
 import { CustomAlert } from "@/components/CustomAlert";
@@ -69,6 +70,7 @@ function sortVehicles(list: Vehicle[], sortBy: SortKey, rate: number): Vehicle[]
   }
 }
 import { PROVINCES } from "@/config/locations";
+import { BODY_TYPE_OPTIONS, BodyType, ELECTRIC_CHIP_IMAGE, ELECTRIC_CHIP_LABEL, ELECTRIC_FUELS } from "@/config/bodyTypes";
 
 export default function AutosPublicTab() {
   const { theme } = useTheme();
@@ -108,6 +110,9 @@ export default function AutosPublicTab() {
   const [financingFilter, setFinancingFilter] = useState<"all" | "financed" | "not_financed">("all");
   const [fuelFilter, setFuelFilter] = useState("");
   const [fuelOpen, setFuelOpen] = useState(false);
+  const [bodyTypeFilter, setBodyTypeFilter] = useState<BodyType | "">("");
+  // Chip "Eléctrico": filtro aparte del de combustible (eléctricos + híbridos).
+  const [electricFilter, setElectricFilter] = useState(false);
   const [brandOpen, setBrandOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [brandQuery, setBrandQuery] = useState("");
@@ -136,6 +141,7 @@ export default function AutosPublicTab() {
   const [smartSearching, setSmartSearching] = useState(false);
   const [smartSummary, setSmartSummary] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>("relevance");
+  const [sortOpen, setSortOpen] = useState(false);
   const [usdArsRate, setUsdArsRate] = useState<number>(USD_ARS_FALLBACK);
 
   useEffect(() => {
@@ -175,12 +181,16 @@ export default function AutosPublicTab() {
         if (f.kmMax) setKmMax(f.kmMax);
         if (f.financing) setFinancingFilter(f.financing);
         if (f.fuel) setFuelFilter(f.fuel);
+        if (f.bodyType) setBodyTypeFilter(f.bodyType);
+        if (f.electric) setElectricFilter(true);
+        if (f.electric) setElectricFilter(true);
         if (f.currency) setFilterCurrency(f.currency);
         if (f.sort && SORT_OPTIONS.some((o) => o.key === f.sort)) setSortBy(f.sort);
         
         // If any filter is active, expand the filter section (el orden no
         // cuenta como filtro).
-        const { sort: _sort, ...filterVals } = f;
+        // Las placas de tipo / eléctrico ya se ven siempre: no abren el panel.
+        const { sort: _sort, bodyType: _bodyType, electric: _electric, ...filterVals } = f;
         const hasFilters = Object.values(filterVals).some(v => v !== "" && v !== "all" && v !== undefined);
         if (hasFilters) setFiltersCollapsed(false);
       }
@@ -201,6 +211,9 @@ export default function AutosPublicTab() {
     setKmMax("");
     setFinancingFilter("all");
     setFuelFilter("");
+    setBodyTypeFilter("");
+    setElectricFilter(false);
+    setElectricFilter(false);
     setFilterCurrency(undefined);
     setModelsRemote([]);
     setSmartSummary(null);
@@ -268,6 +281,8 @@ export default function AutosPublicTab() {
     priceMin !== "" || priceMax !== "",
     kmMin !== "" || kmMax !== "",
     fuelFilter !== "",
+    bodyTypeFilter !== "",
+    electricFilter,
     filterCurrency !== undefined,
     financingFilter !== "all",
   ].filter(Boolean).length;
@@ -288,13 +303,15 @@ export default function AutosPublicTab() {
         kmMax,
         financing: financingFilter,
         fuel: fuelFilter,
+        bodyType: bodyTypeFilter,
+        electric: electricFilter ? "1" : "",
         currency: filterCurrency,
         sort: sortBy,
       };
       saveFilters(currentFilters);
     }, 1000); // Debounce save
     return () => clearTimeout(timer);
-  }, [provinceFilter, brandFilter, modelFilter, yearMin, yearMax, priceMin, priceMax, kmMin, kmMax, financingFilter, fuelFilter, filterCurrency, sortBy]);
+  }, [provinceFilter, brandFilter, modelFilter, yearMin, yearMax, priceMin, priceMax, kmMin, kmMax, financingFilter, fuelFilter, bodyTypeFilter, electricFilter, filterCurrency, sortBy]);
 
   // Reset onboarding cuando el usuario inicia sesión si es necesario.
 
@@ -303,7 +320,6 @@ export default function AutosPublicTab() {
 
   const [recentVehicles, setRecentVehicles] = useState<Vehicle[]>([]);
   const [recentLoading, setRecentLoading] = useState(false);
-  const [hideHomeRecently, setHideHomeRecently] = useState<boolean>(!!profile?.hideHomeRecentlyViewed);
 
   // Sync buyer preferences from profile
   useEffect(() => {
@@ -367,6 +383,7 @@ export default function AutosPublicTab() {
           location: data.location ? { latitude: data.location.latitude, longitude: data.location.longitude, address: data.location.address, city: data.location.city, province: data.location.province } : undefined,
           userId: data.userId, userName: data.userName, createdAt: data.createdAt,
           published: data.published, fuelType: data.fuelType ?? data.fuel,
+          bodyType: data.bodyType,
           acceptsFinancing: data.acceptsFinancing, financing: data.financing ?? undefined,
           gearbox: data.gearbox, isFeatured: data.isFeatured, userPlan: data.userPlan,
           status: data.status, sellerRating: data.sellerRating,
@@ -432,11 +449,7 @@ export default function AutosPublicTab() {
     fetchRecentVehicles();
   }, [viewedIds]);
   
-  useEffect(() => {
-    setHideHomeRecently(!!profile?.hideHomeRecentlyViewed);
-  }, [profile?.hideHomeRecentlyViewed]);
-
-  const [alertConfig, setAlertConfig] = useState({ 
+  const [alertConfig, setAlertConfig] = useState({
     visible: false, 
     title: "", 
     message: "", 
@@ -451,28 +464,6 @@ export default function AutosPublicTab() {
   const closeAlert = () => {
     setAlertConfig(prev => ({ ...prev, visible: false }));
     if (alertConfig.onClose) alertConfig.onClose();
-  };
-
-  const handleHideHomeRecently = async () => {
-    if (!user) return;
-    setHideHomeRecently(true);
-    try {
-      await updateDoc(doc(db, "users", user.uid), { hideHomeRecentlyViewed: true });
-    } catch (e) {
-      console.error(e);
-      setHideHomeRecently(false);
-    }
-  };
-
-  const handleShowHomeRecently = async () => {
-    if (!user) return;
-    setHideHomeRecently(false);
-    try {
-      await updateDoc(doc(db, "users", user.uid), { hideHomeRecentlyViewed: false });
-    } catch (e) {
-      console.error(e);
-      setHideHomeRecently(true);
-    }
   };
 
   type CarArItem = { make: string; model: string };
@@ -524,6 +515,8 @@ export default function AutosPublicTab() {
     const kmMatch = (!kMin || (!isNaN(k) && k >= kMin)) && (!kMax || (!isNaN(k) && k <= kMax));
     const finMatch = financingFilter === "all" ? true : financingFilter === "financed" ? v.acceptsFinancing === true : v.acceptsFinancing !== true;
     const fuelMatch = !fuelFilter || (v.fuelType || (v as any).fuel || "").toLowerCase() === fuelFilter.toLowerCase();
+    const bodyTypeMatch = !bodyTypeFilter || (v.bodyType || "").toLowerCase() === bodyTypeFilter.toLowerCase();
+    const electricMatch = !electricFilter || ELECTRIC_FUELS.includes((v.fuelType || (v as any).fuel || "").toLowerCase());
     const currencyListMatch = !filterCurrency || v.currency === filterCurrency;
     // Buscador de texto libre — mismo criterio de substring que ya usan
     // brandMatch/modelMatch arriba, pero contra varios campos a la vez.
@@ -540,7 +533,7 @@ export default function AutosPublicTab() {
     // but generally sold cars shouldn't appear in the main feed.
     const statusMatch = v.status !== 'sold' && v.status !== 'deleted' && v.status !== 'blocked' && v.status !== 'rejected' && v.published !== false;
 
-    return favMatch && ownerMatch && notMineMatch && brandMatch && modelMatch && provinceMatch && yearMatch && currencyListMatch && priceMatch && kmMatch && finMatch && fuelMatch && searchMatch && statusMatch;
+    return favMatch && ownerMatch && notMineMatch && brandMatch && modelMatch && provinceMatch && yearMatch && currencyListMatch && priceMatch && kmMatch && finMatch && fuelMatch && bodyTypeMatch && electricMatch && searchMatch && statusMatch;
   });
 
   // Orden elegido por el usuario. "Sugeridos" respeta el orden con el que
@@ -562,6 +555,8 @@ export default function AutosPublicTab() {
       model: modelFilter || undefined,
       province: provinceFilter || undefined,
       fuelType: fuelFilter || undefined,
+      bodyType: bodyTypeFilter || undefined,
+      electric: electricFilter || undefined,
       minPrice: priceMin ? Number(priceMin) : undefined,
       maxPrice: priceMax ? Number(priceMax) : undefined,
       minYear: yearMin ? Number(yearMin) : undefined,
@@ -574,7 +569,7 @@ export default function AutosPublicTab() {
     lastLoggedSearchRef.current = signature;
     logSearchEvent(debouncedSearchQuery, filters, filteredVehicles.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedSearchQuery, brandFilter, modelFilter, provinceFilter, fuelFilter, priceMin, priceMax, yearMin, yearMax, financingFilter, filterCurrency]);
+  }, [debouncedSearchQuery, brandFilter, modelFilter, provinceFilter, fuelFilter, bodyTypeFilter, electricFilter, priceMin, priceMax, yearMin, yearMax, financingFilter, filterCurrency]);
 
   // Auto-load more pages when active filters produce fewer than PAGE_SIZE results
   const PAGE_SIZE_CONST = 20;
@@ -679,6 +674,7 @@ export default function AutosPublicTab() {
           createdAt: data.createdAt,
           published: data.published,
           fuelType: data.fuelType ?? data.fuel,
+          bodyType: data.bodyType,
           acceptsFinancing: data.acceptsFinancing,
           financing: data.financing ?? undefined,
           gearbox: data.gearbox,
@@ -940,137 +936,66 @@ export default function AutosPublicTab() {
       {Platform.OS === 'web' && <DownloadAppBanner floating />}
 
       {Platform.OS === 'web' && (
-        <View style={{ flexDirection: "row", gap: 10, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 }}>
+        // Accesos compactos (un renglón cada uno) para no empujar la primera publicación fuera de pantalla.
+        <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 2 }}>
           <TouchableOpacity
             onPress={() => router.push("/(screens)/agencias" as any)}
-            style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: theme.card, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: theme.border }}
+            style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: theme.card, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 10, borderWidth: 1, borderColor: theme.border }}
             activeOpacity={0.8}
           >
-            <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: theme.accent, alignItems: "center", justifyContent: "center" }}>
-              <Ionicons name="business" size={18} color="#fff" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: theme.text, fontWeight: "700", fontSize: 13 }}>Agencias</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>Concesionarias verificadas</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={theme.accent} />
+            <Ionicons name="business" size={14} color={theme.accent} />
+            <Text numberOfLines={1} style={{ color: theme.text, fontWeight: "700", fontSize: 12 }}>Agencias</Text>
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => router.push("/(screens)/tasador" as any)}
-            style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: theme.card, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: theme.border }}
+            style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: theme.card, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 10, borderWidth: 1, borderColor: theme.border }}
             activeOpacity={0.8}
           >
-            <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "#8B5CF6", alignItems: "center", justifyContent: "center" }}>
-              <Ionicons name="calculator-outline" size={18} color="#fff" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: theme.text, fontWeight: "700", fontSize: 13 }}>¿Cuánto vale tu auto?</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>Estimación de precio gratis</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color="#8B5CF6" />
+            <Ionicons name="calculator-outline" size={14} color="#8B5CF6" />
+            <Text numberOfLines={1} style={{ color: theme.text, fontWeight: "700", fontSize: 12 }}>¿Cuánto vale tu auto?</Text>
           </TouchableOpacity>
         </View>
       )}
 
       <View style={{ paddingHorizontal: 16, paddingTop: 4, flex: 1 }}>
-        {Platform.OS !== "web" && !hideHomeRecently && recentVehicles.length > 0 && (
-          <View style={{ marginBottom: 10, backgroundColor: "#1f2937", borderRadius: 12, paddingHorizontal: 8, paddingVertical: 6 }}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-              <Text style={{ color: "#F9FAFB", fontSize: 13, fontWeight: "700" }}>Seguí viendo</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <TouchableOpacity onPress={() => router.push("/(screens)/recently-viewed")}>
-                  <Text style={{ color: theme.accent, fontSize: 11, fontWeight: "600" }}>Ver todos</Text>
-                </TouchableOpacity>
-                {user && (
-                  <TouchableOpacity onPress={handleHideHomeRecently}>
-                    <Text style={{ color: "#9CA3AF", fontSize: 10 }}>Ocultar</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
-            {recentLoading && recentVehicles.length === 0 ? (
-              <ActivityIndicator color={theme.accent} size="small" />
-            ) : (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                {recentVehicles
-                  .filter((v) => {
-                    const s = (v as any).status;
-                    const p = (v as any).published;
-                    return !["sold","pending","pending_review","rejected","blocked","deleted"].includes(s) && p !== false;
-                  })
-                  .map((v) => (
-                    <TouchableOpacity
-                      key={v.id}
-                      style={{ width: 95, borderRadius: 8, borderWidth: 1, borderColor: theme.accent, backgroundColor: theme.card, overflow: "hidden" }}
-                      activeOpacity={0.9}
-                      onPress={() => router.push(`/car/${v.id}`)}
-                    >
-                      <View style={{ width: "100%", height: 52, backgroundColor: "#f0f0f0" }}>
-                        {(() => {
-                          const anyV: any = v as any;
-                          const rawImage = v.coverImage || anyV.images?.cover || anyV.images?.gallery?.[0] || (Array.isArray(anyV.images) ? anyV.images[0] : null);
-                          return rawImage
-                            ? <Image source={{ uri: rawImage }} style={{ width: "100%", height: "100%" }} resizeMode="cover" />
-                            : <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}><Ionicons name="car-sport-outline" size={20} color={theme.textMuted} /></View>;
-                        })()}
-                      </View>
-                      <View style={{ paddingHorizontal: 5, paddingVertical: 3 }}>
-                        <Text style={{ color: theme.text, fontSize: 9, fontWeight: "700" }} numberOfLines={1}>{(v.brand ?? "") + " " + (v.model ?? "")}</Text>
-                        <Text style={{ color: theme.price, fontSize: 9, fontWeight: "700", marginTop: 2 }} numberOfLines={1}>
-                          {v.price != null && v.currency ? `${v.currency} ${v.price.toLocaleString("es-AR")}` : "Consultar"}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-                  ))}
-              </ScrollView>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 10 }}>
+          <View style={{ flex: 1, flexDirection: "row", alignItems: "center", backgroundColor: theme.inputBackground, borderRadius: 10, paddingHorizontal: 10, borderWidth: 1, borderColor: theme.likeBoxBackground }}>
+            <Ionicons name="search" size={16} color={theme.textMuted} />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Buscá: “toyota automático hasta 15 palos en córdoba”"
+              placeholderTextColor={theme.textMuted}
+              returnKeyType="search"
+              onSubmitEditing={() => { if (searchQuery.trim().includes(" ")) runSmartSearch(); }}
+              style={{ flex: 1, color: theme.text, paddingVertical: 8, paddingHorizontal: 8, fontSize: 13 }}
+            />
+            {smartSearching ? (
+              <ActivityIndicator size="small" color={theme.accent} style={{ marginRight: 2 }} />
+            ) : searchQuery.trim().length > 8 && searchQuery.trim().includes(" ") ? (
+              <TouchableOpacity
+                onPress={runSmartSearch}
+                style={{ flexDirection: "row", alignItems: "center", gap: 3, backgroundColor: `${theme.accent}18`, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, marginRight: 2 }}
+              >
+                <Ionicons name="sparkles" size={12} color={theme.accent} />
+                <Text style={{ color: theme.accent, fontSize: 11, fontWeight: "700" }}>Buscar con IA</Text>
+              </TouchableOpacity>
+            ) : null}
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery("")}>
+                <Ionicons name="close-circle" size={16} color={theme.textMuted} />
+              </TouchableOpacity>
             )}
           </View>
-        )}
-        {Platform.OS !== "web" && hideHomeRecently && recentVehicles.length > 0 && user && (
-          <View style={{ marginBottom: 16 }}>
+          {Platform.OS !== "web" && !profile?.hideHomeRecentlyViewed && recentVehicles.length > 0 && (
             <TouchableOpacity
-              onPress={handleShowHomeRecently}
-              style={{
-                alignSelf: "flex-start",
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-                borderRadius: 999,
-                borderWidth: 1,
-                borderColor: "#1f2937",
-                backgroundColor: "#1f2937",
-              }}
+              onPress={() => router.push("/(screens)/recently-viewed")}
+              style={{ width: 40, height: 40, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: theme.inputBackground, borderWidth: 1, borderColor: theme.likeBoxBackground }}
             >
-              <Text style={{ color: "#E5E7EB", fontSize: 11, fontWeight: "500" }}>
-                Volver a mostrar «Seguí viendo»
-              </Text>
-            </TouchableOpacity>
-          </View>
-        )}
-        <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: theme.inputBackground, borderRadius: 10, paddingHorizontal: 10, marginBottom: 10, borderWidth: 1, borderColor: theme.likeBoxBackground }}>
-          <Ionicons name="search" size={16} color={theme.textMuted} />
-          <TextInput
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder="Buscá: “toyota automático hasta 15 palos en córdoba”"
-            placeholderTextColor={theme.textMuted}
-            returnKeyType="search"
-            onSubmitEditing={() => { if (searchQuery.trim().includes(" ")) runSmartSearch(); }}
-            style={{ flex: 1, color: theme.text, paddingVertical: 8, paddingHorizontal: 8, fontSize: 13 }}
-          />
-          {smartSearching ? (
-            <ActivityIndicator size="small" color={theme.accent} style={{ marginRight: 2 }} />
-          ) : searchQuery.trim().length > 8 && searchQuery.trim().includes(" ") ? (
-            <TouchableOpacity
-              onPress={runSmartSearch}
-              style={{ flexDirection: "row", alignItems: "center", gap: 3, backgroundColor: `${theme.accent}18`, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, marginRight: 2 }}
-            >
-              <Ionicons name="sparkles" size={12} color={theme.accent} />
-              <Text style={{ color: theme.accent, fontSize: 11, fontWeight: "700" }}>Buscar con IA</Text>
-            </TouchableOpacity>
-          ) : null}
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery("")}>
-              <Ionicons name="close-circle" size={16} color={theme.textMuted} />
+              <Ionicons name="time-outline" size={18} color={theme.text} />
+              <View style={{ position: "absolute", top: 1, right: 1, minWidth: 14, height: 14, borderRadius: 7, backgroundColor: theme.accent, alignItems: "center", justifyContent: "center", paddingHorizontal: 2 }}>
+                <Text style={{ color: "#fff", fontSize: 8, fontWeight: "700" }}>{recentVehicles.length}</Text>
+              </View>
             </TouchableOpacity>
           )}
         </View>
@@ -1084,9 +1009,70 @@ export default function AutosPublicTab() {
             <Ionicons name="close" size={13} color={theme.textMuted} />
           </TouchableOpacity>
         )}
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+
+        <View style={{ flexDirection: "row", marginBottom: 8 }}>
+          {[...BODY_TYPE_OPTIONS, ELECTRIC_CHIP_LABEL].map((bt) => {
+            // "Eléctrico" no es una carrocería: prende su propio filtro (combustible).
+            const isElectric = bt === ELECTRIC_CHIP_LABEL;
+            const selected = isElectric ? electricFilter : bodyTypeFilter === bt;
+            return (
+              <TouchableOpacity
+                key={bt}
+                onPress={() => (isElectric ? setElectricFilter(!selected) : setBodyTypeFilter(selected ? "" : (bt as BodyType)))}
+                activeOpacity={0.85}
+                style={{
+                  flex: 1,
+                  alignItems: "center",
+                  gap: 3,
+                  marginHorizontal: 2,
+                }}
+              >
+                <View
+                  style={{
+                    width: "100%",
+                    aspectRatio: 1.55,
+                    borderRadius: 10,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    padding: 4,
+                    // Placa clara: las ilustraciones son a color.
+                    backgroundColor: selected ? "#fff4ea" : "#ffffff",
+                    borderWidth: 2,
+                    borderColor: selected ? theme.accent : "transparent",
+                    shadowColor: "#111827",
+                    shadowOpacity: 0.1,
+                    shadowRadius: 3,
+                    shadowOffset: { width: 0, height: 1 },
+                    elevation: 2,
+                  }}
+                >
+                  {isElectric ? (
+                    <Image source={ELECTRIC_CHIP_IMAGE} style={{ width: "100%", height: "100%" }} resizeMode="contain" />
+                  ) : (
+                    <BodyTypeIcon type={bt as BodyType} />
+                  )}
+                </View>
+                <Text numberOfLines={1} style={{ color: selected ? theme.accent : theme.textMuted, fontSize: 9.5, fontWeight: selected ? "700" : "600" }}>{bt}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 6 }}>
           <Text style={{ color: theme.text, fontSize: 16, fontWeight: "700" }}>Publicaciones</Text>
-          <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+            {!favOf && (
+              <TouchableOpacity
+                onPress={() => setSortOpen((p) => !p)}
+                style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: sortOpen ? theme.accent : theme.likeBoxBackground, backgroundColor: theme.inputBackground }}
+              >
+                <Ionicons name="swap-vertical" size={12} color={sortOpen ? theme.accent : theme.text} />
+                <Text style={{ color: sortOpen ? theme.accent : theme.text, fontSize: 12 }} numberOfLines={1}>
+                  {SORT_OPTIONS.find((o) => o.key === sortBy)?.label}
+                </Text>
+                <Ionicons name={sortOpen ? "chevron-up" : "chevron-down"} size={12} color={sortOpen ? theme.accent : theme.text} />
+              </TouchableOpacity>
+            )}
             <TouchableOpacity onPress={() => setFiltersCollapsed((p) => !p)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: hasActiveFilters ? theme.accent : theme.likeBoxBackground, backgroundColor: hasActiveFilters ? `${theme.accent}15` : theme.inputBackground, flexDirection: "row", alignItems: "center", gap: 4 }}>
               {hasActiveFilters && (
                 <View style={{ minWidth: 16, height: 16, borderRadius: 8, backgroundColor: theme.accent, alignItems: "center", justifyContent: "center", paddingHorizontal: 4, marginRight: 2 }}>
@@ -1102,20 +1088,14 @@ export default function AutosPublicTab() {
           </View>
         </View>
 
-        {!favOf && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ gap: 6, paddingVertical: 2 }}
-            style={{ marginBottom: 8, flexGrow: 0 }}
-          >
+        {sortOpen && !favOf && (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card }}>
             {SORT_OPTIONS.map((opt) => {
               const active = sortBy === opt.key;
               return (
                 <TouchableOpacity
                   key={opt.key}
-                  onPress={() => setSortBy(opt.key)}
+                  onPress={() => { setSortBy(opt.key); setSortOpen(false); }}
                   style={{
                     paddingHorizontal: 12,
                     paddingVertical: 6,
@@ -1131,7 +1111,7 @@ export default function AutosPublicTab() {
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+          </View>
         )}
         {hasActiveFilters && filtersCollapsed && (
           <View style={{ marginBottom: 10, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: `${theme.accent}10`, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: `${theme.accent}30` }}>
@@ -1497,7 +1477,9 @@ export default function AutosPublicTab() {
               <View style={{ flex: 1, alignItems: "center", justifyContent: "center", marginTop: 40, padding: 20 }}>
                   <Ionicons name="car-sport-outline" size={48} color={theme.textMuted} />
                   <Text style={{ color: theme.textMuted, marginTop: 16, textAlign: "center", fontSize: 16 }}>
-                      No se encontraron vehículos.
+                      {electricFilter
+                        ? "Todavía no hay autos eléctricos ni híbridos publicados con estos filtros. Volvé a mirar pronto."
+                        : "No se encontraron vehículos."}
                   </Text>
                   {Platform.OS === 'web' && (
                       <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 8 }}>
@@ -1550,7 +1532,7 @@ export default function AutosPublicTab() {
           )} />
         )}
 
-        <CustomAlert 
+        <CustomAlert
           visible={alertConfig.visible}
           title={alertConfig.title}
           message={alertConfig.message}

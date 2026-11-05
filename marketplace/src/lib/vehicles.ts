@@ -12,6 +12,7 @@
 // producción para esta fase de evaluación.
 import "server-only";
 
+import { ELECTRIC_FUELS } from "@/lib/bodyTypes";
 import { adminDb } from "@/lib/firebase-admin";
 import { cache } from "react";
 
@@ -24,6 +25,7 @@ export interface PublicVehicle {
   price: number;
   currency: string;
   km: number;
+  bodyType: string;
   fuelType: string;
   gearbox: string;
   description: string;
@@ -113,6 +115,7 @@ function mapVehicleDoc(id: string, data: FirebaseFirestore.DocumentData): Public
     price: data.price ?? 0,
     currency: data.currency ?? "ARS",
     km: data.km ?? 0,
+    bodyType: data.bodyType ?? "",
     fuelType: data.fuelType ?? "",
     gearbox: data.gearbox ?? "",
     description: data.description ?? "",
@@ -180,6 +183,9 @@ export interface VehicleFilters {
   province?: string;
   city?: string;
   fuelType?: string;
+  bodyType?: string;
+  // Placa "Eléctrico": eléctricos + híbridos (es combustible, no carrocería).
+  electric?: boolean;
   minPrice?: number;
   maxPrice?: number;
   minYear?: number;
@@ -255,6 +261,8 @@ export async function listVehicles(filters: VehicleFilters = {}): Promise<Vehicl
   if (filters.province) vehicles = vehicles.filter((v) => v.province === filters.province);
   if (filters.city) vehicles = vehicles.filter((v) => v.city === filters.city);
   if (filters.fuelType) vehicles = vehicles.filter((v) => v.fuelType === filters.fuelType);
+  if (filters.bodyType) vehicles = vehicles.filter((v) => v.bodyType === filters.bodyType);
+  if (filters.electric) vehicles = vehicles.filter((v) => ELECTRIC_FUELS.includes(v.fuelType.toLowerCase()));
   if (filters.minPrice) vehicles = vehicles.filter((v) => v.price >= filters.minPrice!);
   if (filters.maxPrice) vehicles = vehicles.filter((v) => v.price <= filters.maxPrice!);
   if (filters.minYear) vehicles = vehicles.filter((v) => (v.year ?? 0) >= filters.minYear!);

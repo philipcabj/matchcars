@@ -7,6 +7,7 @@ export const EXCLUDED_STATUSES = ["deleted", "rejected", "rejected_limit", "bloc
 
 export const FUEL_OPTIONS = ["Nafta", "Diésel", "Híbrido", "Eléctrico", "GNC"];
 export const GEARBOX_OPTIONS = ["Manual", "Automática"];
+export const BODY_TYPE_OPTIONS = ["Sedán", "Hatchback", "SUV", "Pickup", "Utilitario"];
 
 export const TOGGLE_FIELDS = [
   { key: "singleOwner", label: "Único dueño" },
@@ -32,6 +33,7 @@ export interface VehicleFormValues {
   km: string;
   fuelType: string;
   gearbox: string;
+  bodyType: string;
   // Patente/dominio — identificador único del auto físico, no existía en
   // ningún lado del modelo hasta ahora. Sin formato forzado a propósito: hay
   // patentes viejas (ABC123) y Mercosur (AB123CD) en circulación.
@@ -55,6 +57,7 @@ export const EMPTY_VEHICLE_FORM: VehicleFormValues = {
   km: "",
   fuelType: "",
   gearbox: "",
+  bodyType: "",
   licensePlate: "",
   description: "",
   province: "",

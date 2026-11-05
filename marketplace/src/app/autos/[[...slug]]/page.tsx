@@ -66,6 +66,8 @@ export default async function AutosFacetPage({
     brand: facet.brand,
     model: facet.model,
     fuelType: asString(sp.fuelType),
+    bodyType: asString(sp.bodyType),
+    electric: asFlag(sp.electric),
     minPrice: asNumber(sp.minPrice),
     maxPrice: asNumber(sp.maxPrice),
     minYear: asNumber(sp.minYear),
@@ -87,6 +89,8 @@ export default async function AutosFacetPage({
   const pageHref = (target: number) => {
     const qs = new URLSearchParams();
     if (filters.fuelType) qs.set("fuelType", filters.fuelType);
+    if (filters.bodyType) qs.set("bodyType", filters.bodyType);
+    if (filters.electric) qs.set("electric", "1");
     if (filters.minPrice) qs.set("minPrice", String(filters.minPrice));
     if (filters.maxPrice) qs.set("maxPrice", String(filters.maxPrice));
     if (filters.minYear) qs.set("minYear", String(filters.minYear));
@@ -171,7 +175,7 @@ export default async function AutosFacetPage({
         provinces={provinces}
         cities={cities}
         action="/"
-        current={{ brand: facet.brand }}
+        current={{ brand: facet.brand, fuelType: filters.fuelType, bodyType: filters.bodyType, electric: filters.electric ? "1" : undefined }}
       />
 
       <VehicleFeed

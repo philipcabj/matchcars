@@ -149,6 +149,7 @@ export const POST = withApiErrors(async (request) => {
     km: kmNum,
     fuelType: body.fuelType || null,
     gearbox: body.gearbox || null,
+    bodyType: body.bodyType || null,
     licensePlate: body.licensePlate ? body.licensePlate.trim().toUpperCase() : null,
     description: body.description || null,
 

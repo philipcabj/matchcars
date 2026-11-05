@@ -38,6 +38,7 @@ export interface Vehicle {
 
   // Datos del auto
   km?: number;
+  bodyType?: string; // Tipo de carrocería: Sedán, Hatchback, SUV, Pickup, Utilitario
   fuelType?: string;
   gearbox?: string;
   transmission?: string; // Legacy alias for gearbox

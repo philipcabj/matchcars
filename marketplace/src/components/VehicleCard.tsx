@@ -1,7 +1,9 @@
 "use client";
 
+import { BodyTypeIcon } from "@/components/BodyTypeIcon";
 import { CompareCheckbox } from "@/components/CompareCheckbox";
 import { useCompare } from "@/contexts/CompareContext";
+import { isBodyType } from "@/lib/bodyTypes";
 import { PublicVehicle } from "@/lib/vehicles";
 import Image from "next/image";
 import Link from "next/link";
@@ -69,6 +71,14 @@ export function VehicleCard({ vehicle, sold = false }: { vehicle: PublicVehicle;
           )}
         </div>
         <div className="mt-2 flex flex-wrap gap-1.5">
+          {isBodyType(vehicle.bodyType) && (
+            <span className="flex items-center gap-1 rounded-full bg-background py-0.5 pl-1 pr-2 text-[11px] font-semibold text-foreground">
+              <span className="inline-block h-[14px] w-[28px]">
+                <BodyTypeIcon type={vehicle.bodyType} />
+              </span>
+              {vehicle.bodyType}
+            </span>
+          )}
           {vehicle.sellerIsDealer && (
             <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">✓ Agencia verificada</span>
           )}

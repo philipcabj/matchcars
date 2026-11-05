@@ -16,6 +16,7 @@ import { canUploadVideo } from "@/lib/plans";
 import { analyzeMarketPrice, MarketAnalysis } from "@/lib/pricing";
 import { uploadVehiclePhoto, uploadVehicleVideo } from "@/lib/upload";
 import {
+  BODY_TYPE_OPTIONS,
   EMPTY_VEHICLE_FORM,
   FUEL_OPTIONS,
   GEARBOX_OPTIONS,
@@ -337,7 +338,17 @@ export function VehicleForm({
         </button>
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+        <Field label="Tipo de carrocería">
+          <select className={inputClass} value={values.bodyType} onChange={(e) => set("bodyType", e.target.value)}>
+            <option value="">Seleccionar</option>
+            {BODY_TYPE_OPTIONS.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+        </Field>
         <Field label="Combustible">
           <select className={inputClass} value={values.fuelType} onChange={(e) => set("fuelType", e.target.value)}>
             <option value="">Seleccionar</option>
