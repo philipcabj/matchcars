@@ -60,6 +60,21 @@
         { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" },
         { "order": "DESCENDING", "queryScope": "COLLECTION_GROUP" }
       ]
+    },
+    {
+      "collectionGroup": "prices",
+      "fieldPath": "usedByYear",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "history",
+      "fieldPath": "usedByYear",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "catalog_brands",
+      "fieldPath": "models",
+      "indexes": []
     }
   ]
 }

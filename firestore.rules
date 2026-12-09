@@ -170,7 +170,33 @@ service cloud.firestore {
       // Solo staff (o scripts con credenciales de service account) deberían escribir aquí
       allow write: if isStaff();
     }
-    
+
+    // Catálogo normalizado de versiones y precios de referencia (0km + usados).
+    // Lectura pública: lo usan el tasador, la ficha del aviso y las páginas SEO.
+    // Escritura cerrada desde clientes, también para staff: solo el backend
+    // (Admin SDK: functions de sincronización, API admin del portal, scripts).
+    match /catalog_versions/{versionId} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /catalog_brands/{brandSlug} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /prices/{versionId} {
+      allow read: if true;
+      allow write: if false;
+      match /history/{period} {
+        allow read: if true;
+        allow write: if false;
+      }
+    }
+    // Registro de importaciones y sincronizaciones de precios (panel admin del portal).
+    match /price_sync_logs/{logId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
     // Configuración general (por ejemplo, cotización USD/ARS)
     match /config/{docId} {
       // La configuración no es sensible (por ahora): se puede leer públicamente

@@ -38,6 +38,9 @@ export { createSenaPayment, cancelSenaPayment, mpWebhook, refundSenaPayment } fr
 
 // Fondo de concesionaria (Cloudinary) — ver showroom.ts.
 export { showroomBackground } from "./showroom";
+
+// Precios de referencia (0km + usados): importador manual y sincronización — ver prices/.
+export { previewPriceImport, commitPriceImport, savePriceSyncConfig, syncPriceProviders } from "./prices";
 const metaCapiToken = defineSecret("META_CAPI_TOKEN");
 
 // ─── Helpers ────────────────────────────────────────────────────────────────

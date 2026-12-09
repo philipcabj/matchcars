@@ -13,11 +13,12 @@ import { ActivityTab } from "./ActivityTab";
 import { AllVehiclesTab } from "./AllVehiclesTab";
 import { LoginsTab } from "./LoginsTab";
 import { ModerationTab } from "./ModerationTab";
+import { PricesTab } from "./PricesTab";
 import { PricingWidget } from "./PricingWidget";
 import { ReportsTab } from "./ReportsTab";
 import { UsersTab } from "./UsersTab";
 
-type Tab = "moderation" | "reports" | "all-vehicles" | "users" | "activity" | "logins";
+type Tab = "moderation" | "reports" | "all-vehicles" | "users" | "activity" | "logins" | "prices";
 
 export default function AdminPage() {
   const { role, loading, isAdmin, isModerator } = useAdminRole();
@@ -92,6 +93,15 @@ export default function AdminPage() {
             Accesos
           </button>
         )}
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setTab("prices")}
+            className={`flex-1 rounded-xl px-4 py-2 text-sm font-semibold ${tab === "prices" ? "bg-accent text-accent-foreground" : "text-muted-foreground"}`}
+          >
+            Precios
+          </button>
+        )}
       </div>
 
       {tab === "moderation" && <ModerationTab />}
@@ -100,6 +110,7 @@ export default function AdminPage() {
       {tab === "all-vehicles" && isAdmin && <AllVehiclesTab />}
       {tab === "users" && isAdmin && <UsersTab />}
       {tab === "logins" && isAdmin && <LoginsTab />}
+      {tab === "prices" && isAdmin && <PricesTab />}
     </div>
   );
 }

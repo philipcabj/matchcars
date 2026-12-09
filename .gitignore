@@ -52,3 +52,6 @@ app-example
 # generated native folders
 /ios
 /android
+
+# reportes generados por scripts (seed de catálogo, migraciones)
+data/reports/
