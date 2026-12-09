@@ -1,6 +1,7 @@
 // portal/src/app/dashboard/reports/page.tsx
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { useAuth } from "@/contexts/AuthContext";
 import { parseJsonResponse } from "@/lib/api-client";
 import { AgencyReports } from "@/lib/reports";
@@ -107,7 +108,7 @@ export default function ReportsPage() {
                 <div className="h-12 w-16 shrink-0 overflow-hidden rounded-lg bg-background">
                   {v.coverImage && (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={v.coverImage} alt="" className="h-full w-full object-cover" />
+                    <img src={cdnImage(v.coverImage, 200)} alt="" className="h-full w-full object-cover" />
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
@@ -210,7 +211,7 @@ export default function ReportsPage() {
                 <div className="h-12 w-16 shrink-0 overflow-hidden rounded-lg bg-background">
                   {v.coverImage && (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={v.coverImage} alt="" className="h-full w-full object-cover" />
+                    <img src={cdnImage(v.coverImage, 200)} alt="" className="h-full w-full object-cover" />
                   )}
                 </div>
                 <div className="min-w-0 flex-1">

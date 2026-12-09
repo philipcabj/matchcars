@@ -4,6 +4,7 @@
 // /stock/[id]/edit.
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { FlyerButton } from "@/components/FlyerButton";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAgencyMe } from "@/hooks/useAgencyMe";
@@ -96,7 +97,7 @@ function Lightbox({ photos, index, onClose, onNavigate }: { photos: string[]; in
       )}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={photos[index]}
+        src={cdnImage(photos[index], 1600)}
         alt=""
         className="max-h-[85vh] max-w-full rounded-lg object-contain"
         onClick={(e) => e.stopPropagation()}
@@ -296,7 +297,7 @@ export default function VehicleDetailPage() {
       {vehicle.coverImage && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={vehicle.coverImage}
+          src={cdnImage(vehicle.coverImage, 1200)}
           alt=""
           onClick={() => setLightboxIndex(0)}
           className="h-64 w-full cursor-zoom-in rounded-2xl object-cover"
@@ -308,7 +309,7 @@ export default function VehicleDetailPage() {
             // eslint-disable-next-line @next/next/no-img-element
             <img
               key={url}
-              src={url}
+              src={cdnImage(url, 400)}
               alt=""
               onClick={() => setLightboxIndex(i + 1)}
               className="h-20 w-28 shrink-0 cursor-zoom-in rounded-lg object-cover"

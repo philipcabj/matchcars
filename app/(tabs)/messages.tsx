@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { CustomAlert } from "@/components/CustomAlert";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
 import { Header } from "@/components/Header";
@@ -410,7 +412,7 @@ export default function MessagesTab() {
                 <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 2 }}>
                     {vehicleCover ? (
                       <Image
-                        source={{ uri: vehicleCover }}
+                        source={{ uri: cdnImage(vehicleCover, THUMB_IMAGE) }}
                         style={{ width: 24, height: 24, borderRadius: 4, marginRight: 6, opacity: vehicleDeleted ? 0.4 : 1 }}
                         cachePolicy="memory-disk"
                         transition={150}
@@ -558,7 +560,7 @@ export default function MessagesTab() {
                 <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 2 }}>
                     {vehicleCover ? (
                       <Image
-                        source={{ uri: vehicleCover }}
+                        source={{ uri: cdnImage(vehicleCover, THUMB_IMAGE) }}
                         style={{ width: 24, height: 24, borderRadius: 4, marginRight: 6, opacity: vehicleDeleted ? 0.4 : 1 }}
                         cachePolicy="memory-disk"
                         transition={150}

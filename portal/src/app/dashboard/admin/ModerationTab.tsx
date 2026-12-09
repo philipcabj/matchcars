@@ -1,5 +1,6 @@
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { useAuth } from "@/contexts/AuthContext";
 import { parseJsonResponse } from "@/lib/api-client";
 import Link from "next/link";
@@ -119,7 +120,7 @@ export function ModerationTab() {
             <div className="h-28 w-full shrink-0 overflow-hidden rounded-lg bg-background sm:w-40">
               {v.coverImage && (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={v.coverImage} alt="" className="h-full w-full object-cover" />
+                <img src={cdnImage(v.coverImage, 400, { improve: false })} alt="" className="h-full w-full object-cover" />
               )}
             </div>
             <div className="flex flex-1 flex-col gap-2">

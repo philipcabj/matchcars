@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Offer, OfferStatus } from "@/types/commerce";
 import { Ionicons } from "@expo/vector-icons";
@@ -90,7 +92,7 @@ export function OfferCard({ offer, viewerRole, onAccept, onReject, onCounter, on
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 10, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: theme.badgeBorder ?? theme.inputBackground }}>
           {offer.vehicleSnapshot.coverUrl ? (
             <ExpoImage
-              source={{ uri: offer.vehicleSnapshot.coverUrl }}
+              source={{ uri: cdnImage(offer.vehicleSnapshot.coverUrl, THUMB_IMAGE) }}
               style={{ width: 40, height: 40, borderRadius: 8, backgroundColor: theme.inputBackground }}
               contentFit="cover"
               transition={150}

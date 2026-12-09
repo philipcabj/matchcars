@@ -5,6 +5,7 @@
 // admin puede tocar la card y ver el detalle completo (CarCard -> /car/[id]).
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAdminRole } from "@/hooks/useAdminRole";
 import { parseJsonResponse } from "@/lib/api-client";
@@ -145,7 +146,7 @@ export default function AdminVehicleDetailPage() {
           {photos.map((url, i) => (
             <a key={i} href={url} target="_blank" rel="noopener noreferrer" className="aspect-square overflow-hidden rounded-lg bg-card">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={url} alt="" className="h-full w-full object-cover transition hover:opacity-80" />
+              <img src={cdnImage(url, 800, { improve: false })} alt="" className="h-full w-full object-cover transition hover:opacity-80" />
             </a>
           ))}
         </div>

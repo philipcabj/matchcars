@@ -3,6 +3,7 @@ import AnimatedSplash from "@/components/AnimatedSplash";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Onboarding } from "@/components/Onboarding";
 import { trackEvent } from "@/lib/analytics";
+import { loadMediaConfig } from "@/lib/cloudinary";
 import { logger } from "@/lib/logger";
 import { initializeMetaSDK } from "@/lib/metaSDK";
 import { Ionicons } from "@expo/vector-icons";
@@ -86,6 +87,11 @@ function RootStackContent() {
   // true — cubre fuentes Y sesión de Firebase, así el logo/tipografía nunca
   // se ven "a medio cargar" ni queda una segunda pantalla de carga después.
   const appReady = fontsLoaded && !initializing;
+
+  // Lee config/media (interruptor de Cloudinary) apenas abre la app.
+  useEffect(() => {
+    loadMediaConfig();
+  }, []);
 
   useEffect(() => {
     if (Platform.OS === 'web') {

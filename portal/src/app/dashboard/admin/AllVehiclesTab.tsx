@@ -1,5 +1,6 @@
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { useAuth } from "@/contexts/AuthContext";
 import { parseJsonResponse } from "@/lib/api-client";
 import { STATUS_LABELS } from "@/lib/vehicle";
@@ -252,7 +253,7 @@ export function AllVehiclesTab() {
               <div className="h-16 w-24 shrink-0 overflow-hidden rounded-lg bg-background">
                 {v.coverImage && (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={v.coverImage} alt="" className="h-full w-full object-cover" />
+                  <img src={cdnImage(v.coverImage, 200, { improve: false })} alt="" className="h-full w-full object-cover" />
                 )}
               </div>
               <div className="min-w-0 flex-1">

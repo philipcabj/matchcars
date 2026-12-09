@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { CARD_IMAGE } from "@/utils/imageUtils";
 import { CarCard } from "@/components/cards/carcard";
 import { Header } from "@/components/Header";
 import { WebContainer } from "@/components/WebContainer";
@@ -159,7 +161,7 @@ export default function AutosDirectoryScreen() {
                       >
                         {item.coverImage && (
                           <Image
-                            source={{ uri: item.coverImage }}
+                            source={{ uri: cdnImage(item.coverImage, CARD_IMAGE) }}
                             style={{ width: "100%", aspectRatio: 4 / 3 }}
                             contentFit="cover"
                           />

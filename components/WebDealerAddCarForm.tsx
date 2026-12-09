@@ -5,6 +5,8 @@
 // tal cual, sin recorte/rotación ni blur de patente por IA. El resto de la
 // experiencia (marca/modelo/versión, precio sugerido, video walkaround) replica
 // la app móvil porque son lógica pura / Firestore, sin dependencias nativas.
+import { cdnImage } from "@/lib/cloudinary";
+import { CARD_IMAGE, THUMB_IMAGE } from "@/utils/imageUtils";
 import { CustomAlert } from "@/components/CustomAlert";
 import { Header } from "@/components/Header";
 import { SelectionModal } from "@/components/SelectionModal";
@@ -775,7 +777,7 @@ export function WebDealerAddCarForm() {
             {coverUploading ? (
               <ActivityIndicator color={theme.accent} />
             ) : coverImage ? (
-              <Image source={{ uri: coverImage }} style={{ width: "100%", height: 180, borderRadius: 10 }} resizeMode="cover" />
+              <Image source={{ uri: cdnImage(coverImage, CARD_IMAGE) }} style={{ width: "100%", height: 180, borderRadius: 10 }} resizeMode="cover" />
             ) : (
               <>
                 <Ionicons name="image-outline" size={28} color={theme.accent} />
@@ -812,7 +814,7 @@ export function WebDealerAddCarForm() {
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginBottom: 20 }}>
               {gallery.map((url) => (
                 <View key={url} style={{ position: "relative" }}>
-                  <Image source={{ uri: url }} style={{ width: 80, height: 80, borderRadius: 8 }} />
+                  <Image source={{ uri: cdnImage(url, THUMB_IMAGE) }} style={{ width: 80, height: 80, borderRadius: 8 }} />
                   <TouchableOpacity
                     onPress={() => removeGalleryPhoto(url)}
                     style={{ position: "absolute", top: -6, right: -6, backgroundColor: theme.background, borderRadius: 10 }}

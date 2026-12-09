@@ -19,6 +19,7 @@ import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ResizeMode, Video } from "expo-av";
 import Constants from "expo-constants";
+import * as Updates from "expo-updates";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
@@ -250,6 +251,7 @@ const DEFAULT_MODELS_BY_MAKE: Record<string, string[]> = {
 };
 
 import { usePriceSuggestion } from "@/hooks/usePriceSuggestion";
+import { ShowroomBackgroundModal } from "@/components/ShowroomBackgroundModal";
 import { canUploadVideo, canUseAITools, canEnhancePhoto, getMaxCars, isDealerPlan } from "@/lib/planChecks";
 import { CITY_OPTIONS_BY_PROVINCE, PROVINCES } from "@/config/locations";
 
@@ -343,6 +345,8 @@ export default function AddCarScreen() {
 
   const [gallery, setGallery] = useState<{ localUri: string; originalUri?: string; base64?: string; url?: string; uploading: boolean; progress?: number }[]>([]);
   const [editorVisible, setEditorVisible] = useState(false);
+  // Foto (ya subida) a la que se le está poniendo el fondo de concesionaria.
+  const [showroomPhoto, setShowroomPhoto] = useState<{ type: "cover" | "gallery"; index: number | null; url: string } | null>(null);
   const [editorTarget, setEditorTarget] = useState<{ type: "cover" | "gallery"; index: number | null } | null>(null);
   const [editorOriginalUri, setEditorOriginalUri] = useState<string | null>(null);
   const [editorWorkingUri, setEditorWorkingUri] = useState<string | null>(null);
@@ -1117,49 +1121,27 @@ export default function AddCarScreen() {
     return { originX, originY, width: cropW, height: cropH };
   }
 
-  function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-    return Promise.race([
-      promise,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
-    ]);
-  }
-
+  // Prepara la foto para subir SIN tocar el encuadre: solo la achica (lado
+  // largo 1600 px) y la comprime. Antes se recortaba a 4:3 acá y las fotos
+  // seguían llegando con zoom (dic 2026), así que el recorte se sacó de la
+  // subida: el encuadre de cada pantalla lo hace Cloudinary al mostrarla,
+  // centrado en el auto (ver lib/cloudinary.ts). El original queda completo.
   async function standardizeImage(uri: string): Promise<string> {
-    const { width, height } = await getImageSize(uri);
-    const targetRatio = 4 / 3;
-    // Si la foto ya está (casi) en 4:3 no se toca el encuadre — ni siquiera se
-    // llama a la IA.
-    const needsCrop = Math.abs(width / height - targetRatio) > 0.02;
+    const MAX_SIDE = 1600;
+    let resize: { width?: number; height?: number } = { width: MAX_SIDE };
+    try {
+      // Image.getSize en Android puede ignorar la rotación EXIF; en el peor
+      // caso una foto vertical queda con 1600 de ancho, nunca recortada.
+      const { width, height } = await getImageSize(uri);
+      if (height > width) resize = { height: Math.min(MAX_SIDE, height) };
+      else resize = { width: Math.min(MAX_SIDE, width) };
+    } catch {}
 
-    let box: BoundingBox | null = null;
-    if (needsCrop) {
-      // Solo cuando hay que recortar el lado largo vale la pena detectar el
-      // auto, para elegir qué franja conservar (no para acercar). Detectamos
-      // sobre una copia liviana; el box normalizado se aplica al tamaño real.
-      try {
-        const detectionCopy = await ImageManipulator.manipulateAsync(
-          uri,
-          [{ resize: { width: Math.min(1280, width) } }],
-          { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG }
-        );
-        const base64 = await FileSystem.readAsStringAsync(detectionCopy.uri, { encoding: "base64" });
-        const aiResult = await withTimeout(detectCar(base64), 8000);
-        if (aiResult?.success && aiResult.box) box = aiResult.box;
-      } catch (e) {
-        logger.log("Smart crop detection failed, usando recorte centrado", e);
-      }
-    }
-
-    const cropAction = computeReframeCrop(box, width, height, targetRatio);
-    const actions: any[] = [];
-    if (cropAction) actions.push({ crop: cropAction });
-    actions.push({ resize: { width: 1200 } });
-
-    const result = await ImageManipulator.manipulateAsync(uri, actions, {
-        compress: 0.82,
+    const result = await ImageManipulator.manipulateAsync(uri, [{ resize }], {
+        compress: 0.85,
         format: ImageManipulator.SaveFormat.JPEG,
     });
-    return ensureMaxSize(result.uri);
+    return ensureMaxSize(result.uri, 450_000);
   }
 
   async function pickImageAndUpload(type: "cover" | "gallery") {
@@ -1184,7 +1166,7 @@ export default function AddCarScreen() {
   }
 
   // Sube un lote de imágenes (de la galería o de la cámara guiada). Cada una
-  // pasa por standardizeImage (recorte 4:3 sin zoom) antes de subir.
+  // pasa por standardizeImage (solo achica y comprime, sin recortar) antes de subir.
   async function uploadAssets(assets: { uri?: string }[], type: "cover" | "gallery") {
     const baseIndex = gallery.length;
     let localIdx = 0;
@@ -1194,7 +1176,7 @@ export default function AddCarScreen() {
 
       let uri = asset.uri;
       try {
-          // Standardize to 4:3 and 1280x960
+          // Achica y comprime sin tocar el encuadre
           uri = await standardizeImage(uri);
       } catch (e) {
           console.error("Error standardizing image:", e);
@@ -1853,6 +1835,43 @@ export default function AddCarScreen() {
       activePath.value = "";
     });
 
+  // "Fondo de concesionaria" (solo planes pagos; el servidor lo vuelve a
+  // validar). Trabaja sobre la foto ya subida, no la copia local del editor.
+  function openShowroomBackground() {
+    if (!editorTarget) return;
+    const plan = sellerProfile?.plan || "free";
+    if (plan === "free") {
+      showAlert("Función para agencias", "El fondo de concesionaria está incluido en los planes pagos.", "info", () => router.push("/(screens)/subscribe"));
+      return;
+    }
+    const url = editorTarget.type === "cover" ? coverImage : gallery[editorTarget.index ?? -1]?.url;
+    const edited = editorOriginalUri !== editorWorkingUri || editorAutoMasks.length > 0 || editorPaths.length > 0;
+    if (!url || /^(file|data|blob|content|ph):/.test(url)) {
+      showAlert("Esperá un momento", "La foto todavía se está subiendo. Probá de nuevo en unos segundos.", "info");
+      return;
+    }
+    if (edited) {
+      showAlert("Guardá los cambios primero", "Guardá la foto editada y volvé a abrirla para ponerle el fondo de concesionaria.", "info");
+      return;
+    }
+    setShowroomPhoto({ type: editorTarget.type, index: editorTarget.index, url });
+  }
+
+  function applyShowroomPhoto(newUrl: string) {
+    if (!showroomPhoto) return;
+    if (showroomPhoto.type === "cover") {
+      setCoverImage(newUrl);
+      setCoverLocalUri(newUrl);
+      setCoverOriginalUri(newUrl);
+    } else {
+      const idx = showroomPhoto.index;
+      setGallery((prev) =>
+        prev.map((g, i) => (i === idx ? { ...g, url: newUrl, localUri: newUrl, originalUri: newUrl, uploading: false } : g))
+      );
+    }
+    closePhotoEditor();
+  }
+
   async function handleProEditorAction(action: "blurPlate" | "enhance") {
     const plan = sellerProfile?.plan || "free";
 
@@ -2262,6 +2281,13 @@ export default function AddCarScreen() {
         },
         riskFlags: risk.flags,
         riskScore: risk.score,
+        // Desde qué app/versión se cargó: sirve para diagnosticar problemas que
+        // dependen de la versión instalada (ej. fotos con zoom de apps viejas).
+        clientInfo: {
+          platform: Platform.OS,
+          appVersion: Constants.expoConfig?.version ?? null,
+          updateId: Updates.updateId ?? null,
+        },
         createdAt: serverTimestamp(),
       };
 
@@ -4109,12 +4135,36 @@ export default function AddCarScreen() {
                     Mejorar foto
                   </Text>
                 </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={openShowroomBackground}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: theme.likeBoxBackground,
+                    backgroundColor: theme.card,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <Ionicons name="business-outline" size={14} color={theme.accent} />
+                  <Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Fondo de concesionaria</Text>
+                </TouchableOpacity>
               </View>
             )}
           </View>
           )}
         </View>
       </GestureHandlerRootView>
+      )}
+      {showroomPhoto && (
+        <ShowroomBackgroundModal
+          photoUrl={showroomPhoto.url}
+          onApply={applyShowroomPhoto}
+          onClose={() => setShowroomPhoto(null)}
+        />
       )}
     </SafeAreaView>
   );

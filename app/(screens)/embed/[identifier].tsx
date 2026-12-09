@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { CARD_IMAGE } from "@/utils/imageUtils";
 import { useAgencyProfile } from "@/hooks/useAgencyProfile";
 import { db } from "@/lib/firebase";
 import { formatNumber } from "@/utils/format";
@@ -57,7 +59,7 @@ function EmbedVehicleTile({ vehicle, onPress }: { vehicle: EmbedVehicle; onPress
       }}
     >
       {vehicle.coverImage ? (
-        <Image source={{ uri: vehicle.coverImage }} style={{ width: "100%", height: 90 }} resizeMode="cover" />
+        <Image source={{ uri: cdnImage(vehicle.coverImage, CARD_IMAGE) }} style={{ width: "100%", height: 90 }} resizeMode="cover" />
       ) : (
         <View style={{ width: "100%", height: 90, alignItems: "center", justifyContent: "center", backgroundColor: "#334155" }}>
           <Ionicons name="car-sport-outline" size={24} color="#64748B" />

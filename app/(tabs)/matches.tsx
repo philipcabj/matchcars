@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
 import { Header } from "@/components/Header";
 import { WebContainer } from "@/components/WebContainer";
@@ -291,7 +293,7 @@ export default function MatchesTab() {
                   <View style={{ width: 120 }}>
                     <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: "center", marginBottom: 4 }} numberOfLines={1} ellipsizeMode="tail">Vos</Text>
                     {item.myVehicle?.coverImage ? (
-                      <Image source={{ uri: item.myVehicle.coverImage }} style={{ width: 120, height: 90, borderRadius: 8 }} />
+                      <Image source={{ uri: cdnImage(item.myVehicle.coverImage, THUMB_IMAGE) }} style={{ width: 120, height: 90, borderRadius: 8 }} />
                     ) : (
                       <View style={{ width: 120, height: 90, borderRadius: 8, backgroundColor: theme.card }} />
                     )}
@@ -324,7 +326,7 @@ export default function MatchesTab() {
                   <TouchableOpacity onPress={() => item.theirVehicle?.id && router.push(`/car/${item.theirVehicle.id}`)} style={{ width: 120 }}>
                     <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: "center", marginBottom: 4 }} numberOfLines={1} ellipsizeMode="tail">{item.name}</Text>
                     {item.theirVehicle?.coverImage ? (
-                      <Image source={{ uri: item.theirVehicle.coverImage }} style={{ width: 120, height: 90, borderRadius: 8 }} />
+                      <Image source={{ uri: cdnImage(item.theirVehicle.coverImage, THUMB_IMAGE) }} style={{ width: 120, height: 90, borderRadius: 8 }} />
                     ) : (
                       <View style={{ width: 120, height: 90, borderRadius: 8, backgroundColor: theme.card }} />
                     )}

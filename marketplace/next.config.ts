@@ -29,8 +29,11 @@ const nextConfig: NextConfig = {
     return [{ source: "/app/:path*", destination: `${LEGACY_SITE}/:path*` }];
   },
   images: {
-    // Las fotos de autos viven en Firebase Storage (uploads/{uid}/...) —
-    // dominio fijo del bucket del proyecto, sin comodines innecesarios.
+    // Las fotos de autos viven en Firebase Storage (uploads/{uid}/...) y se
+    // sirven por Cloudinary (ver src/lib/cloudinary-loader.ts). remotePatterns
+    // queda como lista de dominios permitidos — dominio fijo del bucket.
+    loader: "custom",
+    loaderFile: "./src/lib/cloudinary-loader.ts",
     remotePatterns: [
       { hostname: "firebasestorage.googleapis.com" },
       { hostname: "storage.googleapis.com" },

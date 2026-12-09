@@ -25,7 +25,9 @@ import { canExportPDF, canHavePublicAgencyPage } from "@/lib/planChecks";
 import { analyzeMarketPrice } from "@/lib/pricing";
 import { playLikeSound } from "@/lib/sounds";
 import { formatNumber, parseNumber } from "@/utils/format";
-import { getOptimizedImageUrl } from "@/utils/imageUtils";
+import { CARD_IMAGE, FULL_IMAGE, getOptimizedImageUrl, type CdnOptions } from "@/utils/imageUtils";
+const HERO_IMAGE: CdnOptions = { width: 400, aspect: "4:3" };
+const GRID_IMAGE: CdnOptions = { width: 140, aspect: "1:1" };
 import { Ionicons } from "@expo/vector-icons";
 import { ResizeMode, Video } from "expo-av";
 import * as FileSystem from 'expo-file-system/legacy';
@@ -312,7 +314,7 @@ export default function CarDetailsScreen() {
     const items: { type: 'image' | 'video', uri: string }[] = [];
     
     // 1. Cover + Gallery
-    if (editState.cover) items.push({ type: 'image', uri: getOptimizedImageUrl(editState.cover) });
+    if (editState.cover) items.push({ type: 'image', uri: editState.cover });
     
     // 2. Video (User requested: between cover and gallery)
     if (vehicle.video) items.push({ type: 'video', uri: vehicle.video });
@@ -320,7 +322,7 @@ export default function CarDetailsScreen() {
     // 3. Gallery
     if (editState.gallery && editState.gallery.length > 0) {
         editState.gallery.forEach((g: string) => {
-            if (g !== editState.cover) items.push({ type: 'image', uri: getOptimizedImageUrl(g) });
+            if (g !== editState.cover) items.push({ type: 'image', uri: g });
         });
     }
     
@@ -2462,7 +2464,7 @@ export default function CarDetailsScreen() {
                         setViewerVisible(true);
                     }
                 }}>
-                    <Image source={{ uri: img }} style={{ width: (Dimensions.get("window").width - 60) / 3, height: (Dimensions.get("window").width - 60) / 3, borderRadius: 8, backgroundColor: theme.inputBackground }} />
+                    <Image source={{ uri: getOptimizedImageUrl(img, GRID_IMAGE) }} style={{ width: (Dimensions.get("window").width - 60) / 3, height: (Dimensions.get("window").width - 60) / 3, borderRadius: 8, backgroundColor: theme.inputBackground }} />
                 </TouchableOpacity>
             ))}
             {images.length === 0 && <Text style={styles.mutedText}>No hay fotos disponibles.</Text>}
@@ -2941,7 +2943,7 @@ export default function CarDetailsScreen() {
                 <View style={{ marginBottom: 16 }}>
                     {editState.cover ? (
                         <View>
-                            <Image source={{ uri: editState.cover }} style={{ width: "100%", height: 200, borderRadius: 8, marginBottom: 8 }} resizeMode="cover" />
+                            <Image source={{ uri: getOptimizedImageUrl(editState.cover, CARD_IMAGE) }} style={{ width: "100%", height: 200, borderRadius: 8, marginBottom: 8 }} resizeMode="cover" />
                             <View style={{ flexDirection: 'row', gap: 8 }}>
                                 <TouchableOpacity onPress={() => handlePickImage("cover")} style={[styles.input, { flex: 1, alignItems: 'center' }]}>
                                     <Text style={{ color: theme.text }}>Cambiar</Text>
@@ -2963,7 +2965,7 @@ export default function CarDetailsScreen() {
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                     {editState.gallery.map((img: string, i: number) => (
                         <View key={i} style={{ position: 'relative' }}>
-                            <Image source={{ uri: img }} style={{ width: (screenWidth - 60) / 3, height: (screenWidth - 60) / 3, borderRadius: 8 }} />
+                            <Image source={{ uri: getOptimizedImageUrl(img, GRID_IMAGE) }} style={{ width: (screenWidth - 60) / 3, height: (screenWidth - 60) / 3, borderRadius: 8 }} />
                             <TouchableOpacity 
                                 onPress={() => handleDeleteImage("gallery", i)}
                                 style={{ position: 'absolute', top: 4, right: 4, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 12, padding: 4 }}
@@ -3396,7 +3398,7 @@ export default function CarDetailsScreen() {
                                     style={{ width: '100%', height: '100%' }}
                                 >
                                     <Image 
-                                        source={{ uri: item.uri }} 
+                                        source={{ uri: getOptimizedImageUrl(item.uri, HERO_IMAGE) }} 
                                         style={{ width: '100%', height: '100%', resizeMode: "cover" }} 
                                     />
                                 </TouchableOpacity>
@@ -3669,7 +3671,7 @@ export default function CarDetailsScreen() {
                                   contentContainerStyle={{ flex: 1, justifyContent: 'center' }}
                                >
                                   <Image 
-                                      source={{ uri: item.uri }} 
+                                      source={{ uri: getOptimizedImageUrl(item.uri, FULL_IMAGE) }} 
                                       style={{ width: Dimensions.get("window").width, height: Dimensions.get("window").height * 0.8, resizeMode: "contain" }} 
                                   />
                                </ScrollView>

@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { CARD_IMAGE } from "@/utils/imageUtils";
 import { Header } from "@/components/Header";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -81,7 +83,7 @@ function VehicleCard({
     >
       {vehicle.coverImage ? (
         <Image
-          source={{ uri: vehicle.coverImage }}
+          source={{ uri: cdnImage(vehicle.coverImage, CARD_IMAGE) }}
           style={styles.vehicleImage}
           contentFit="cover"
           cachePolicy="memory-disk"

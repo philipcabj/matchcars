@@ -8,6 +8,7 @@
 // opcional.
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { SaleJourney } from "@/components/SaleJourney";
 import { SenaQrPayment } from "@/components/SenaQrPayment";
 import { ThousandsInput } from "@/components/ThousandsInput";
@@ -1540,7 +1541,7 @@ function TradeInSection({
             <div className="flex gap-2 overflow-x-auto">
               {tradeIn.fotos.map((url, i) => (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img key={i} src={url} alt="" className="h-16 w-24 shrink-0 rounded-lg object-cover" />
+                <img key={i} src={cdnImage(url, 200)} alt="" className="h-16 w-24 shrink-0 rounded-lg object-cover" />
               ))}
             </div>
           )}
@@ -1651,7 +1652,7 @@ function TradeInSection({
             <div className="mt-3 flex gap-2 overflow-x-auto">
               {tradeIn.fotos.map((url, i) => (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img key={i} src={url} alt="" className="h-16 w-24 shrink-0 rounded-lg object-cover" />
+                <img key={i} src={cdnImage(url, 200)} alt="" className="h-16 w-24 shrink-0 rounded-lg object-cover" />
               ))}
             </div>
           )}

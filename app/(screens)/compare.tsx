@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { CARD_IMAGE, THUMB_IMAGE } from "@/utils/imageUtils";
 import { useCompare } from '@/contexts/CompareContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { db } from '@/lib/firebase';
@@ -216,7 +218,7 @@ export default function CompareScreen() {
                               <View style={{ alignItems: 'center', width: '100%' }}>
                                   <View style={{ position: 'relative' }}>
                                       <Image
-                                          source={{ uri: vehicle.coverImage || "https://placehold.co/400x300" }}
+                                          source={{ uri: cdnImage(vehicle.coverImage || "https://placehold.co/400x300", CARD_IMAGE) }}
                                           style={{ width: 140, height: 100, borderRadius: 8, marginBottom: 8 }}
                                           contentFit="cover"
                                       />
@@ -319,7 +321,7 @@ export default function CompareScreen() {
                             const isWinner = score === maxScore && maxScore > 0;
                             return (
                                 <View key={v.id} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10, padding: 10, backgroundColor: isWinner ? (themeName === 'dark' ? '#064e3b' : '#dcfce7') : theme.card, borderRadius: 10, borderWidth: 1, borderColor: isWinner ? '#166534' : theme.border }}>
-                                    <Image source={{ uri: v.coverImage || "https://placehold.co/100" }} style={{ width: 44, height: 32, borderRadius: 4 }} contentFit="cover" />
+                                    <Image source={{ uri: cdnImage(v.coverImage || "https://placehold.co/100", THUMB_IMAGE) }} style={{ width: 44, height: 32, borderRadius: 4 }} contentFit="cover" />
                                     <View style={{ flex: 1, marginLeft: 10 }}>
                                         <Text style={{ color: theme.text, fontWeight: '700', fontSize: 14 }} numberOfLines={1}>{v.brand} {v.model} {v.year}</Text>
                                         {v.version ? <Text style={{ color: theme.textMuted, fontSize: 11 }} numberOfLines={1}>{v.version}</Text> : null}

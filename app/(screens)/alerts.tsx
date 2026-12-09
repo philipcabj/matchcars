@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { db } from "@/lib/firebase";
@@ -168,7 +170,7 @@ export default function AlertsScreen() {
         style={{ backgroundColor: theme.card, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: theme.badgeBorder, flexDirection: 'row', alignItems: 'center', gap: 12 }}
     >
         <Image 
-            source={{ uri: item.coverImage || 'https://via.placeholder.com/100' }} 
+            source={{ uri: cdnImage(item.coverImage || 'https://via.placeholder.com/100', THUMB_IMAGE) }} 
             style={{ width: 60, height: 60, borderRadius: 8, backgroundColor: theme.border }} 
         />
         <View style={{ flex: 1, gap: 4 }}>

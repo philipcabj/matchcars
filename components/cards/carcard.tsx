@@ -9,7 +9,7 @@ import { canHavePublicAgencyPage, getPlanBadgeInfo, isDealerPlan } from "@/lib/p
 import { playLikeSound } from "@/lib/sounds";
 import type { Vehicle } from "@/types/vehicle";
 import { formatTimeAgo } from "@/utils/dateUtils";
-import { getOptimizedImageUrl } from "@/utils/imageUtils";
+import { CARD_IMAGE, getOptimizedImageUrl } from "@/utils/imageUtils";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { Image as ExpoImage } from "expo-image";
@@ -244,14 +244,14 @@ export function CarCard({ vehicle, liked = false, likeDisabled = false, onToggle
               renderImagePlaceholder(compact ? 90 : 110)
             ) : Platform.OS === 'web' ? (
               <RNImage
-                source={{ uri: getOptimizedImageUrl(galleryImages[0]) }}
+                source={{ uri: getOptimizedImageUrl(galleryImages[0], CARD_IMAGE) }}
                 style={{ width: '100%', height: '100%' }}
                 resizeMode="cover"
                 onError={(e) => logger.log("Web Image Error (Horizontal):", galleryImages[0], e.nativeEvent)}
               />
             ) : (
               <ExpoImage
-                source={{ uri: getOptimizedImageUrl(galleryImages[0]) }}
+                source={{ uri: getOptimizedImageUrl(galleryImages[0], CARD_IMAGE) }}
                 style={{ width: '100%', height: '100%' }}
                 contentFit="cover"
                 cachePolicy="memory-disk"
@@ -369,7 +369,7 @@ export function CarCard({ vehicle, liked = false, likeDisabled = false, onToggle
                   {galleryImages.map((uri, idx) => (
                     <Pressable key={`${vehicle.id}-${idx}`} onPress={goToDetail} style={{ width: cardWidth, height: cardWidth / IMAGE_ASPECT_RATIO }}>
                       <ExpoImage
-                        source={{ uri: getOptimizedImageUrl(uri) }}
+                        source={{ uri: getOptimizedImageUrl(uri, CARD_IMAGE) }}
                         style={{ width: "100%", height: "100%" }}
                         contentFit="cover"
                         cachePolicy="memory-disk"
@@ -398,14 +398,14 @@ export function CarCard({ vehicle, liked = false, likeDisabled = false, onToggle
                 <Pressable onPress={goToDetail} style={{ width: "100%", height: "100%" }}>
                   {Platform.OS === 'web' ? (
                     <RNImage
-                      source={{ uri: getOptimizedImageUrl(galleryImages[webImageIndex]) }}
+                      source={{ uri: getOptimizedImageUrl(galleryImages[webImageIndex], CARD_IMAGE) }}
                       style={{ width: "100%", height: "100%" }}
                       resizeMode="cover"
                       onError={(e) => logger.log("Web Image Error (Vertical):", galleryImages[webImageIndex], e.nativeEvent)}
                     />
                   ) : (
                     <ExpoImage
-                      source={{ uri: getOptimizedImageUrl(galleryImages[0]) }}
+                      source={{ uri: getOptimizedImageUrl(galleryImages[0], CARD_IMAGE) }}
                       style={{ width: "100%", height: "100%" }}
                       contentFit="cover"
                       cachePolicy="memory-disk"

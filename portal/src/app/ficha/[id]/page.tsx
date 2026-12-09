@@ -7,6 +7,7 @@
 // (canExportPDF), mismo gate que en la app.
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { useAuth } from "@/contexts/AuthContext";
 import { parseJsonResponse } from "@/lib/api-client";
 import { useAgencyMe } from "@/hooks/useAgencyMe";
@@ -95,7 +96,7 @@ export default function FichaPage() {
         {v.coverImage && (
           <div className="h-72 w-full max-w-md overflow-hidden rounded-2xl shadow-lg">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={v.coverImage} alt="" className="h-full w-full object-cover" />
+            <img src={cdnImage(v.coverImage, 1200)} alt="" className="h-full w-full object-cover" />
           </div>
         )}
 

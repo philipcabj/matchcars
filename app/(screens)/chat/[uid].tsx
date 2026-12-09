@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { CustomAlert } from "@/components/CustomAlert";
 import { OfferCard } from "@/components/OfferCard";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
@@ -1131,7 +1133,7 @@ export default function ChatWithUserScreen() {
           >
             {activeVehicleData.cover ? (
               <ExpoImage
-                source={{ uri: activeVehicleData.cover }}
+                source={{ uri: cdnImage(activeVehicleData.cover, THUMB_IMAGE) }}
                 style={{ width: 52, height: 52, borderRadius: 8, backgroundColor: theme.background }}
                 contentFit="cover"
                 transition={200}

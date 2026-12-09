@@ -5,7 +5,9 @@
 // (/api/agency/vehicles) en vez de escribir directo a Firestore desde acá.
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { DatalistField } from "@/components/DatalistField";
+import { ShowroomBackgroundDialog } from "@/components/ShowroomBackgroundDialog";
 import { ThousandsInput } from "@/components/ThousandsInput";
 import { useAuth } from "@/contexts/AuthContext";
 import { parseJsonResponse } from "@/lib/api-client";
@@ -72,6 +74,7 @@ export function VehicleForm({
   onSubmit: (values: VehicleFormValues) => void | Promise<void>;
 }) {
   const { getIdToken } = useAuth();
+  const [showroomOpen, setShowroomOpen] = useState(false);
   const [values, setValues] = useState<VehicleFormValues>(initialValues);
   const [duplicateMatches, setDuplicateMatches] = useState<{ id: string; brand: string; model: string; status: string }[]>([]);
   const [coverUploading, setCoverUploading] = useState(false);
@@ -443,7 +446,32 @@ export function VehicleForm({
       </div>
 
       <div>
-        <p className="mb-2 text-sm font-semibold">Fotos</p>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-semibold">Fotos</p>
+          {values.coverImage && (
+            <button
+              type="button"
+              onClick={() => setShowroomOpen(true)}
+              disabled={coverUploading || galleryUploading}
+              className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold disabled:opacity-60"
+            >
+              Fondo de concesionaria
+            </button>
+          )}
+        </div>
+        {showroomOpen && values.coverImage && (
+          <ShowroomBackgroundDialog
+            photos={[values.coverImage, ...values.gallery.filter((g) => g !== values.coverImage)]}
+            onApply={(oldUrl, newUrl) =>
+              setValues((prev) => ({
+                ...prev,
+                coverImage: prev.coverImage === oldUrl ? newUrl : prev.coverImage,
+                gallery: prev.gallery.map((g) => (g === oldUrl ? newUrl : g)),
+              }))
+            }
+            onClose={() => setShowroomOpen(false)}
+          />
+        )}
         <div className="flex flex-col gap-3 sm:flex-row">
           <div className="flex-1">
             <label className="flex h-32 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card text-sm text-muted-foreground">
@@ -451,7 +479,7 @@ export function VehicleForm({
                 "Subiendo…"
               ) : values.coverImage ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={values.coverImage} alt="Portada" className="h-full w-full rounded-xl object-cover" />
+                <img src={cdnImage(values.coverImage, 800)} alt="Portada" className="h-full w-full rounded-xl object-cover" />
               ) : (
                 "Foto de portada *"
               )}
@@ -470,7 +498,7 @@ export function VehicleForm({
             {values.gallery.map((url, i) => (
               <div key={url} className="group relative h-16 w-16">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={url} alt="" className="h-16 w-16 rounded-lg object-cover" />
+                <img src={cdnImage(url, 200)} alt="" className="h-16 w-16 rounded-lg object-cover" />
                 <button
                   type="button"
                   onClick={() => setValues((prev) => ({ ...prev, gallery: prev.gallery.filter((g) => g !== url) }))}

@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
 import { Header } from "@/components/Header";
 import { WebContainer } from "@/components/WebContainer";
@@ -332,7 +334,7 @@ export default function InteresadosTab() {
                               <TouchableOpacity key={v.id} onPress={() => router.push(`/car/${v.id}` as any)}>
                                 <View style={{ width: 32, height: 32, borderRadius: 6, overflow: "hidden" }}>
                                   <Image
-                                    source={{ uri: v.coverImage || (v as any).images?.cover || (v as any).images?.gallery?.[0] || "https://placehold.co/64" }}
+                                    source={{ uri: cdnImage(v.coverImage || (v as any).images?.cover || (v as any).images?.gallery?.[0] || "https://placehold.co/64", THUMB_IMAGE) }}
                                     style={{ width: 32, height: 32, borderRadius: 6, opacity: badgeLabel ? 0.5 : 1 }}
                                     contentFit="cover"
                                   />
@@ -399,7 +401,7 @@ export default function InteresadosTab() {
                             onPress={() => targetUserId && navigateToChat(targetUserId, item)}
                         >
                             <Image 
-                                source={{ uri: item.coverImage || (item as any).images?.cover || "https://placehold.co/100" }}
+                                source={{ uri: cdnImage(item.coverImage || (item as any).images?.cover || "https://placehold.co/100", THUMB_IMAGE) }}
                                 style={{ width: 60, height: 40, borderRadius: 6 }}
                                 contentFit="cover"
                             />

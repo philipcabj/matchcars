@@ -1,6 +1,7 @@
 // portal/src/app/dashboard/stock/page.tsx
 "use client";
 
+import { cdnImage } from "@/lib/cloudinary";
 import { ThousandsInput } from "@/components/ThousandsInput";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAgencyMe } from "@/hooks/useAgencyMe";
@@ -701,7 +702,7 @@ export default function StockPage() {
                 <div className="h-16 w-24 shrink-0 overflow-hidden rounded-lg bg-background">
                   {v.coverImage && (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={v.coverImage} alt="" className="h-full w-full object-cover" />
+                    <img src={cdnImage(v.coverImage, 200)} alt="" className="h-full w-full object-cover" />
                   )}
                 </div>
                 <div className="min-w-0 flex-1">

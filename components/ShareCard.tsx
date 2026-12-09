@@ -1,3 +1,5 @@
+import { cdnImage } from "@/lib/cloudinary";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import React, { forwardRef } from "react";
 import { Image, Text, View } from "react-native";
 
@@ -124,7 +126,7 @@ export const ShareCard = forwardRef<View, ShareCardProps>(function ShareCard(
             }}
           >
             {v.coverImage ? (
-              <Image source={{ uri: v.coverImage }} style={{ width: s(84), height: s(64) }} resizeMode="cover" />
+              <Image source={{ uri: cdnImage(v.coverImage, THUMB_IMAGE) }} style={{ width: s(84), height: s(64) }} resizeMode="cover" />
             ) : (
               <View style={{ width: s(84), height: s(64), backgroundColor: "#334155" }} />
             )}
