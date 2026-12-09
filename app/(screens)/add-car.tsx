@@ -2412,8 +2412,8 @@ export default function AddCarScreen() {
     !!year &&
     !!price &&
     !!province &&
-    !!city &&
-    !!licensePlate.trim();
+    !!city;
+  // La patente es opcional (como en Mercado Libre): solo de uso interno.
 
   const coverCount = coverLocalUri || coverImage ? 1 : 0;
 
@@ -2685,7 +2685,7 @@ export default function AddCarScreen() {
 
             <View>
               <Input
-                label="Patente"
+                label="Patente (opcional)"
                 value={licensePlate}
                 onChangeText={(t) => setLicensePlate(t.toUpperCase().slice(0, 10))}
                 placeholder="AB123CD"

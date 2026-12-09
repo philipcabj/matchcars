@@ -246,10 +246,6 @@ export function VehicleForm({
       setError("Provincia y ciudad son obligatorias.");
       return;
     }
-    if (!values.licensePlate.trim()) {
-      setError("La patente es obligatoria.");
-      return;
-    }
     if (!values.coverImage) {
       setError("Falta la foto de portada.");
       return;
@@ -372,7 +368,9 @@ export function VehicleForm({
             ))}
           </select>
         </Field>
-        <Field label="Patente / Dominio *">
+        {/* Opcional (como en Mercado Libre): es solo de uso interno — documentos
+            de venta y detección de duplicados — y todo eso ya tolera que falte. */}
+        <Field label="Patente / Dominio (opcional)">
           <input
             className={inputClass}
             value={values.licensePlate}
