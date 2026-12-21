@@ -557,6 +557,7 @@ export default function CarDetailsScreen() {
             vtvValid: !!data.vtvValid,
             papersUpToDate: !!data.papersUpToDate,
             warranty: !!data.warranty,
+            transferibleOnline: !!data.transferibleOnline,
             // New fields
             sellingReason: data.sellingReason ?? "",
             negotiablePrice: !!data.negotiablePrice,
@@ -1714,6 +1715,7 @@ export default function CarDetailsScreen() {
       vtvValid: !!editState.vtvValid,
       papersUpToDate: !!editState.papersUpToDate,
       warranty: !!editState.warranty,
+      transferibleOnline: !!editState.transferibleOnline,
       // New fields
       sellingReason: editState.sellingReason || null,
       negotiablePrice: !!editState.negotiablePrice,
@@ -2156,6 +2158,18 @@ export default function CarDetailsScreen() {
           <Text style={styles.chipValue} numberOfLines={1} adjustsFontSizeToFit>{locationText}</Text>
         </View>
       </View>
+
+      {vehicle.transferibleOnline && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: "#EFF6FF", borderWidth: 1, borderColor: "#BFDBFE", borderRadius: 14, padding: 12, marginBottom: 12 }}>
+          <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: "#2563EB", alignItems: "center", justifyContent: "center" }}>
+            <Ionicons name="phone-portrait-outline" size={22} color="#FFFFFF" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: "#1E3A8A", fontSize: 14, fontWeight: "700" }}>Transferible 100% online</Text>
+            <Text style={{ color: "#1E40AF", fontSize: 12, lineHeight: 17 }}>El vendedor tiene todo listo para transferir por RUNA, sin ir al Registro.</Text>
+          </View>
+        </View>
+      )}
 
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
         {[
@@ -2715,6 +2729,7 @@ export default function CarDetailsScreen() {
                     { label: "VTV al día", key: "vtvValid" },
                     { label: "Papeles al día", key: "papersUpToDate" },
                     { label: "En garantía", key: "warranty" },
+                    { label: "Transferible 100% online (RUNA)", key: "transferibleOnline" },
                 ].map((opt) => (
                     <View key={opt.key} style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
                         <Text style={{ color: theme.text }}>{opt.label}</Text>

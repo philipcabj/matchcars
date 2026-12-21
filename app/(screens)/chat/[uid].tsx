@@ -12,6 +12,7 @@ import { logger } from "@/lib/logger";
 import { sendNotificationEmail } from "@/lib/mail";
 import { sendPushNotification } from "@/lib/notifications";
 import { submitSellerRating } from "@/lib/ratings";
+import { TransferGuideMessage } from "@/config/transfer";
 import { Offer, LeadStatus } from "@/types/commerce";
 import { Ionicons } from "@expo/vector-icons";
 import { Image as ExpoImage } from "expo-image";
@@ -295,6 +296,48 @@ export default function ChatWithUserScreen() {
   // Sin buyerId (no debería pasar acá: este botón solo existe si hay una
   // oferta con comprador real) se deja como red de seguridad yendo directo
   // a "sold", igual que antes.
+  // Guía "Cómo transferir" (app/(screens)/como-transferir.tsx) — se abre con
+  // el precio acordado y el rol de quien la mira. Desde un mensaje
+  // "transfer_guide" llegan los datos del mensaje en vez de la oferta.
+  const openTransferGuide = (data?: TransferGuideMessage) => {
+    if (!user?.uid) return;
+    const offer = activeOffer;
+    const sellerId = data?.sellerId ?? offer?.sellerId ?? activeVehicleData?.sellerId ?? "";
+    const price = data?.price ?? (offer ? (offer.counterAmount ?? offer.amount ?? 0) : 0);
+    const currency = data?.currency ?? (offer ? (offer.counterCurrency ?? offer.currency ?? "ARS") : "ARS");
+    const snap = offer?.vehicleSnapshot ?? activeVehicleData;
+    const car = data?.car ?? [snap?.brand, snap?.model, snap?.year].filter(Boolean).join(" ");
+    router.push({
+      pathname: "/como-transferir",
+      params: {
+        price: String(price || ""),
+        currency,
+        car,
+        role: user.uid === sellerId ? "vendedor" : "comprador",
+        sellerId,
+        vehicleId: data?.vehicleId ?? offer?.vehicleId ?? currentVehicleId ?? "",
+        convId: convId ?? "",
+      },
+    } as any);
+  };
+
+  const transferGuideButton = (
+    <TouchableOpacity
+      onPress={() => openTransferGuide()}
+      accessibilityRole="button"
+      style={{ flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: theme.card, borderWidth: 1.5, borderColor: "#F97316", borderRadius: 12, padding: 12, minHeight: 44 }}
+    >
+      <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "#FFF7ED", alignItems: "center", justifyContent: "center" }}>
+        <Ionicons name="document-text-outline" size={20} color="#EA580C" />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Cómo transferir el auto</Text>
+        <Text style={{ color: theme.secondaryText, fontSize: 12 }}>Online por RUNA, sin ir al Registro</Text>
+      </View>
+      <Ionicons name="chevron-forward" size={18} color="#EA580C" />
+    </TouchableOpacity>
+  );
+
   const handleMarkAsSold = async () => {
     if (!activeOffer?.vehicleId || !user?.uid || markingAsSold) return;
     setMarkingAsSold(true);
@@ -1265,6 +1308,7 @@ export default function ChatWithUserScreen() {
                     <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>¿Querés marcar el auto como vendido?</Text>
                   </View>
                 </View>
+                <View style={{ marginBottom: 10 }}>{transferGuideButton}</View>
                 <View style={{ flexDirection: "row", gap: 8 }}>
                   <TouchableOpacity
                     onPress={() => setCancelDealConfirmVisible(true)}
@@ -1285,18 +1329,21 @@ export default function ChatWithUserScreen() {
               </View>
             )}
             {activeOffer.status === "accepted" && !(activeOffer as any).vehicleSold && activeVehicleData?.status !== "sold" && user?.uid === activeOffer.buyerId && (
-              <View style={{ marginTop: 8, backgroundColor: "#6366F115", borderRadius: 12, padding: 14, borderWidth: 1, borderColor: "#6366F144", flexDirection: "row", alignItems: "center", gap: 12 }}>
-                <Ionicons name="checkmark-circle" size={26} color="#6366F1" />
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: "#6366F1", fontWeight: "700", fontSize: 14 }}>¡Oferta aceptada!</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>Esperando que el vendedor confirme la venta.</Text>
+              <View style={{ marginTop: 8, backgroundColor: "#6366F115", borderRadius: 12, padding: 14, borderWidth: 1, borderColor: "#6366F144" }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 10 }}>
+                  <Ionicons name="checkmark-circle" size={26} color="#6366F1" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: "#6366F1", fontWeight: "700", fontSize: 14 }}>¡Oferta aceptada!</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>Esperando que el vendedor confirme la venta.</Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => setCancelDealConfirmVisible(true)}
+                    style={{ borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1, borderColor: "#EF4444" }}
+                  >
+                    <Text style={{ color: "#EF4444", fontWeight: "600", fontSize: 12 }}>Cancelar</Text>
+                  </TouchableOpacity>
                 </View>
-                <TouchableOpacity
-                  onPress={() => setCancelDealConfirmVisible(true)}
-                  style={{ borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1, borderColor: "#EF4444" }}
-                >
-                  <Text style={{ color: "#EF4444", fontWeight: "600", fontSize: 12 }}>Cancelar</Text>
-                </TouchableOpacity>
+                {transferGuideButton}
               </View>
             )}
           </View>
@@ -1398,6 +1445,31 @@ export default function ChatWithUserScreen() {
                 const time = item.createdAt ? (item.createdAt.toDate ? item.createdAt.toDate() : new Date(item.createdAt.seconds * 1000)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "";
                 const isLastSent = item.id === lastSentMessageId;
                 const peerHasRead = convReadBy.includes(peerUid);
+                if (item.kind === "transfer_guide" && item.guide) {
+                  const mine = item.senderId === user.uid;
+                  return (
+                    <View style={{ alignItems: mine ? "flex-end" : "flex-start", paddingVertical: 4 }}>
+                      <View style={{ width: "80%", backgroundColor: theme.card, borderRadius: 16, borderWidth: 1.5, borderColor: "#F97316", padding: 12, gap: 10 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                          <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "#FFF7ED", alignItems: "center", justifyContent: "center" }}>
+                            <Ionicons name="document-text-outline" size={20} color="#EA580C" />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Guía para transferir el auto</Text>
+                            <Text style={{ color: theme.secondaryText, fontSize: 12 }}>{mine ? "La mandaste vos" : "Pasos, costos y qué hace cada uno"}</Text>
+                          </View>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => openTransferGuide(item.guide as TransferGuideMessage)}
+                          style={{ minHeight: 40, borderRadius: 10, backgroundColor: "#F97316", alignItems: "center", justifyContent: "center" }}
+                        >
+                          <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 13 }}>Ver guía</Text>
+                        </TouchableOpacity>
+                        <Text style={{ color: theme.textMuted, fontSize: 10, alignSelf: "flex-end" }}>{time}</Text>
+                      </View>
+                    </View>
+                  );
+                }
                 return item.senderId === user.uid ? (
                   <View style={{ alignItems: "flex-end", paddingVertical: 4 }}>
                     <View style={{ maxWidth: "80%", backgroundColor: theme.accent, padding: 12, borderRadius: 16, borderBottomRightRadius: 2 }}>

@@ -473,6 +473,7 @@ export default function AddCarScreen() {
   const [vtvValid, setVtvValid] = useState(false);
   const [papersUpToDate, setPapersUpToDate] = useState(false);
   const [warranty, setWarranty] = useState(false);
+  const [transferibleOnline, setTransferibleOnline] = useState(false);
 
   const [details, setDetails] = useState("");
   
@@ -553,6 +554,7 @@ export default function AddCarScreen() {
                             setVtvValid(draft.vtvValid || false);
                             setPapersUpToDate(draft.papersUpToDate || false);
                             setWarranty(draft.warranty || false);
+                            setTransferibleOnline(draft.transferibleOnline || false);
                             setDetails(draft.details || "");
                             setSellingReason(draft.sellingReason || "");
                             setNegotiablePrice(draft.negotiablePrice || false);
@@ -602,7 +604,7 @@ export default function AddCarScreen() {
             brand, model, version, year, price, currency, km, province, city,
             coverImage, coverLocalUri, gallery, fuelType, gearbox, bodyType,
             acceptsFinancing,
-            singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty,
+            singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty, transferibleOnline,
             details, sellingReason, negotiablePrice, immediateDelivery, acceptsTradeIn, tradeInWanted,
             videoUri
         };
@@ -619,7 +621,7 @@ export default function AddCarScreen() {
     brand, model, version, year, price, currency, km, province, city,
     coverImage, coverLocalUri, gallery, fuelType, gearbox, bodyType,
     acceptsFinancing,
-    singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty,
+    singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty, transferibleOnline,
     details, sellingReason, negotiablePrice, immediateDelivery, acceptsTradeIn, tradeInWanted,
     videoUri
   ]);
@@ -2248,6 +2250,7 @@ export default function AddCarScreen() {
         vtvValid,
         papersUpToDate,
         warranty,
+        transferibleOnline,
 
         location: {
           province: province || null,
@@ -2764,19 +2767,28 @@ export default function AddCarScreen() {
               { label: "VTV al día", value: vtvValid, setter: setVtvValid },
               { label: "Papeles al día", value: papersUpToDate, setter: setPapersUpToDate },
               { label: "En garantía", value: warranty, setter: setWarranty },
-            ].map((item, idx) => (
-              <TouchableOpacity 
+              {
+                label: "Transferible 100% online (RUNA)",
+                hint: "Está a tu nombre como persona, sin prendas ni deudas, y tenés o vas a sacar firma digital.",
+                value: transferibleOnline,
+                setter: setTransferibleOnline,
+              },
+            ].map((item: { label: string; hint?: string; value: boolean; setter: (v: boolean) => void }, idx) => (
+              <TouchableOpacity
                 key={idx}
                 activeOpacity={0.8}
                 onPress={() => item.setter(!item.value)}
-                style={{ flexDirection: "row", alignItems: "center", marginBottom: 12 }}
+                style={{ flexDirection: "row", alignItems: item.hint ? "flex-start" : "center", marginBottom: 12 }}
               >
-                <Ionicons 
-                  name={(item.value ? "checkbox" : "square-outline") as any} 
-                  size={24} 
-                  color={item.value ? theme.accent : theme.textMuted} 
+                <Ionicons
+                  name={(item.value ? "checkbox" : "square-outline") as any}
+                  size={24}
+                  color={item.value ? theme.accent : theme.textMuted}
                 />
-                <Text style={{ color: theme.text, marginLeft: 10, fontSize: 16 }}>{item.label}</Text>
+                <View style={{ flex: 1, marginLeft: 10 }}>
+                  <Text style={{ color: theme.text, fontSize: 16 }}>{item.label}</Text>
+                  {!!item.hint && <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>{item.hint}</Text>}
+                </View>
               </TouchableOpacity>
             ))}
           </View>

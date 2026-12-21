@@ -78,6 +78,9 @@ export interface Vehicle {
   vtvValid?: boolean;
   papersUpToDate?: boolean;
   warranty?: boolean;
+  // El vendedor declara que se puede transferir 100% online por RUNA
+  // (titular persona física, sin prendas ni deudas). No lo verificamos.
+  transferibleOnline?: boolean;
 
   // Extras
   features?: string[];
