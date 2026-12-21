@@ -36,7 +36,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ogPreview = exports.startBulkImport = exports.autoEnhancePhoto = exports.sendMetaConversionEvent = exports.parseSearch = exports.generateVehicleDescription = exports.detectVehicleFeature = exports.analyzeCarPhotos = exports.chatWithAdvisor = exports.runPostSaleTasks = exports.onSaleConfirmed = exports.resolvePendingSaleConfirmations = exports.expireFeaturedListings = exports.logVehicleCreatedActivity = exports.assignPublicationCode = exports.enforceVehicleLimit = exports.syncPriceProviders = exports.savePriceSyncConfig = exports.commitPriceImport = exports.previewPriceImport = exports.showroomBackground = exports.refundSenaPayment = exports.mpWebhook = exports.cancelSenaPayment = exports.createSenaPayment = exports.mpRefreshTokens = exports.mpDisconnect = exports.mpOAuthCallback = exports.mpOAuthStart = exports.reengagementUnsubscribe = exports.sendReengagementEmails = exports.sendPortalWelcomeEmail = exports.maintainLikesCount = exports.sellerStalePush = exports.notifyOnVehiclePublished = exports.weeklyAgencyDigest = void 0;
+exports.ogPreview = exports.startBulkImport = exports.autoEnhancePhoto = exports.sendMetaConversionEvent = exports.parseSearch = exports.generateVehicleDescription = exports.detectVehicleFeature = exports.analyzeCarPhotos = exports.chatWithAdvisor = exports.runPostSaleTasks = exports.onSaleConfirmed = exports.resolvePendingSaleConfirmations = exports.expireFeaturedListings = exports.logVehicleCreatedActivity = exports.assignPublicationCode = exports.enforceVehicleLimit = exports.syncPriceProviders = exports.savePriceSyncConfig = exports.commitPriceImport = exports.previewPriceImport = exports.showroomBackground = exports.mlCopyVehicleImages = exports.mlWebhook = exports.mlListItems = exports.mlKeepAlive = exports.mlDisconnect = exports.mlOAuthCallback = exports.mlOAuthStart = exports.refundSenaPayment = exports.mpWebhook = exports.cancelSenaPayment = exports.createSenaPayment = exports.mpRefreshTokens = exports.mpDisconnect = exports.mpOAuthCallback = exports.mpOAuthStart = exports.reengagementUnsubscribe = exports.sendReengagementEmails = exports.sendPortalWelcomeEmail = exports.maintainLikesCount = exports.sellerStalePush = exports.notifyOnVehiclePublished = exports.weeklyAgencyDigest = void 0;
 const firestore_1 = require("firebase-functions/v2/firestore");
 const scheduler_1 = require("firebase-functions/v2/scheduler");
 const https_1 = require("firebase-functions/v2/https");
@@ -82,6 +82,15 @@ Object.defineProperty(exports, "createSenaPayment", { enumerable: true, get: fun
 Object.defineProperty(exports, "cancelSenaPayment", { enumerable: true, get: function () { return senaPayments_1.cancelSenaPayment; } });
 Object.defineProperty(exports, "mpWebhook", { enumerable: true, get: function () { return senaPayments_1.mpWebhook; } });
 Object.defineProperty(exports, "refundSenaPayment", { enumerable: true, get: function () { return senaPayments_1.refundSenaPayment; } });
+// Mercado Libre — Fase 1: conexión de la cuenta de la agencia y lectura de sus publicaciones (functions/src/mercadoLibre.ts).
+var mercadoLibre_1 = require("./mercadoLibre");
+Object.defineProperty(exports, "mlOAuthStart", { enumerable: true, get: function () { return mercadoLibre_1.mlOAuthStart; } });
+Object.defineProperty(exports, "mlOAuthCallback", { enumerable: true, get: function () { return mercadoLibre_1.mlOAuthCallback; } });
+Object.defineProperty(exports, "mlDisconnect", { enumerable: true, get: function () { return mercadoLibre_1.mlDisconnect; } });
+Object.defineProperty(exports, "mlKeepAlive", { enumerable: true, get: function () { return mercadoLibre_1.mlKeepAlive; } });
+Object.defineProperty(exports, "mlListItems", { enumerable: true, get: function () { return mercadoLibre_1.mlListItems; } });
+Object.defineProperty(exports, "mlWebhook", { enumerable: true, get: function () { return mercadoLibre_1.mlWebhook; } });
+Object.defineProperty(exports, "mlCopyVehicleImages", { enumerable: true, get: function () { return mercadoLibre_1.mlCopyVehicleImages; } });
 // Fondo de concesionaria (Cloudinary) — ver showroom.ts.
 var showroom_1 = require("./showroom");
 Object.defineProperty(exports, "showroomBackground", { enumerable: true, get: function () { return showroom_1.showroomBackground; } });

@@ -54,6 +54,9 @@ function encrypt(plain: string): string {
   return [iv, cipher.getAuthTag(), enc].map((b) => b.toString("base64")).join(".");
 }
 
+// También lo usa mercadoLibre.ts para sus tokens (misma clave MP_TOKEN_KEY).
+export const encryptMpToken = encrypt;
+
 export function decryptMpToken(payload: string): string {
   const [iv, tag, enc] = payload.split(".").map((p) => Buffer.from(p, "base64"));
   const key = Buffer.from(mpTokenKey.value(), "base64");

@@ -434,7 +434,19 @@ export default function StockPage() {
       >
         <div className="flex items-center justify-between">
           <h1 className="text-xl font-bold">Stock</h1>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {agency?.myPermissions.manageStock && (
+              <Link
+                href="/dashboard/stock/mercadolibre"
+                className="inline-flex items-center gap-2 rounded-lg bg-[#ffe600] px-4 py-2 text-sm font-semibold text-[#2d3277]"
+              >
+                <svg width="20" height="13" viewBox="0 0 30 20" aria-hidden>
+                  <ellipse cx="15" cy="10" rx="14" ry="9" fill="none" stroke="#2d3277" strokeWidth="2.4" />
+                  <path d="M6 11c3-1 5-4 9-4s6 3 9 4" fill="none" stroke="#2d3277" strokeWidth="2.4" strokeLinecap="round" />
+                </svg>
+                Importar stock de ML
+              </Link>
+            )}
             {agency?.isDealerPlan && agency.myUid === agency.agencyId && (
               <Link
                 href="/dashboard/stock/import"
@@ -713,6 +725,9 @@ export default function StockPage() {
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                     {v.km != null && <span>{v.km.toLocaleString("es-AR")} km</span>}
                     {v.licensePlate && <span className="font-mono">{v.licensePlate}</span>}
+                    {v.mlItemId && (
+                      <span className="rounded-full bg-[#fff9c4] px-2 font-semibold text-[#2d3277]">También en ML</span>
+                    )}
                     {days !== null && ACTIVE_STATUSES.includes(v.status ?? "available") && (
                       <span className="flex items-center gap-1">
                         <span

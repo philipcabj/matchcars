@@ -302,6 +302,14 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Cuenta de Mercado Libre de la agencia (functions/src/mercadoLibre.ts).
+    // Mismo esquema que sellerPaymentAccounts: tokens en private/oauth, sin
+    // match acá → denegado a todo cliente (igual que mlOAuthStates y mlAccountIndex).
+    match /mlAccounts/{sellerUid} {
+      allow read: if request.auth != null && (request.auth.uid == sellerUid || isAgencyMember(sellerUid) || isStaff());
+      allow write: if false;
+    }
+
     // Cobros de seña (functions/src/senaPayments.ts) — solo lectura para la
     // agencia dueña; los crea/actualiza únicamente el backend.
     match /senaPayments/{paymentId} {

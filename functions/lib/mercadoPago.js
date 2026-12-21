@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.mpRefreshTokens = exports.mpDisconnect = exports.mpOAuthCallback = exports.mpOAuthStart = void 0;
+exports.mpRefreshTokens = exports.mpDisconnect = exports.mpOAuthCallback = exports.mpOAuthStart = exports.encryptMpToken = void 0;
 exports.decryptMpToken = decryptMpToken;
 // functions/src/mercadoPago.ts
 // Cobro de seña por QR — Fase 1: conexión de la cuenta de Mercado Pago del
@@ -84,6 +84,8 @@ function encrypt(plain) {
     const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
     return [iv, cipher.getAuthTag(), enc].map((b) => b.toString("base64")).join(".");
 }
+// También lo usa mercadoLibre.ts para sus tokens (misma clave MP_TOKEN_KEY).
+exports.encryptMpToken = encrypt;
 function decryptMpToken(payload) {
     const [iv, tag, enc] = payload.split(".").map((p) => Buffer.from(p, "base64"));
     const key = Buffer.from(mpTokenKey.value(), "base64");

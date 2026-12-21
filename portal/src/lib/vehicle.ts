@@ -98,6 +98,8 @@ export interface VehicleListItem {
   purchasePriceOriginal?: number | null;
   purchasePriceOriginalCurrency?: "ARS" | "USD" | null;
   expensesTotal?: number;
+  // Id del aviso de Mercado Libre si el auto se importó de ahí (etiqueta "También en ML").
+  mlItemId?: string | null;
 }
 
 // Superset de VehicleFormValues (mismos campos, mismo shape string-based que

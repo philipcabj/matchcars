@@ -36,6 +36,9 @@ export { mpOAuthStart, mpOAuthCallback, mpDisconnect, mpRefreshTokens } from "./
 // Fase 2: generar el cobro de seña, webhook de MP y devolución (functions/src/senaPayments.ts).
 export { createSenaPayment, cancelSenaPayment, mpWebhook, refundSenaPayment } from "./senaPayments";
 
+// Mercado Libre — Fase 1: conexión de la cuenta de la agencia y lectura de sus publicaciones (functions/src/mercadoLibre.ts).
+export { mlOAuthStart, mlOAuthCallback, mlDisconnect, mlKeepAlive, mlListItems, mlWebhook, mlCopyVehicleImages } from "./mercadoLibre";
+
 // Fondo de concesionaria (Cloudinary) — ver showroom.ts.
 export { showroomBackground } from "./showroom";
 
