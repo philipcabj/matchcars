@@ -16,6 +16,7 @@ import { uploadSaleDocumentPdf } from "@/lib/pdf/sale-document-service";
 import { renderSaleDocumentPdf, SaleDocumentTipo } from "@/lib/pdf/render-sale-document";
 import { loadOperationByToken } from "@/lib/public-operation";
 import { SignableChecklistKey, SignatureRequest } from "@/lib/sale-operations";
+import { BUYER_STEP_LABELS, parseTransferMode } from "@/lib/transfer-mode";
 import { FieldValue } from "firebase-admin/firestore";
 import { randomUUID } from "node:crypto";
 
@@ -56,8 +57,11 @@ export const GET = withApiErrors(async (request, ctx: RouteContext<"/api/public/
     };
   }
 
+  const transferMode = parseTransferMode(op.transferMode);
+
   return Response.json({
     status: op.status ?? "en_curso",
+    transferMode,
     agencyName: ownerData.agencyName || ownerData.displayName || "la agencia",
     buyerLabel: op.buyerLabel || "Comprador",
     vehicle: {
@@ -68,7 +72,7 @@ export const GET = withApiErrors(async (request, ctx: RouteContext<"/api/public/
     },
     checklist: ((op.checklist ?? []) as { key: string; label: string; status: string; dueAt: unknown }[]).map((c) => ({
       key: c.key,
-      label: c.label,
+      label: (transferMode && BUYER_STEP_LABELS[transferMode][c.key]) || c.label,
       status: c.status,
       dueAt: toIso(c.dueAt),
     })),

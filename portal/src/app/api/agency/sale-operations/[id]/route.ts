@@ -22,6 +22,7 @@ import {
 } from "@/lib/sale-operations";
 import { AGENCY_ROLE_PERMISSIONS } from "@/lib/plans";
 import { hasSection } from "@/lib/sections";
+import { parseTransferMode } from "@/lib/transfer-mode";
 import { FieldValue } from "firebase-admin/firestore";
 import { randomUUID } from "node:crypto";
 
@@ -90,6 +91,7 @@ function serialize(
     metodoPago: data.metodoPago ?? null,
     financieraNombre: data.financieraNombre ?? null,
     metodoPagoConfirmado: !!data.metodoPagoConfirmado,
+    transferMode: parseTransferMode(data.transferMode),
     buyerAccessToken: data.buyerAccessToken ?? null,
     buyerContactEmail: data.buyerContactEmail ?? null,
     signatures: data.signatures ?? {},
@@ -197,6 +199,16 @@ export const PATCH = withApiErrors(async (request, ctx: RouteContext<"/api/agenc
     if (idx === -1) return Response.json({ error: "Paso no encontrado." }, { status: 400 });
     checklist[idx] = { ...checklist[idx], adjuntos: (checklist[idx].adjuntos ?? []).filter((a: { url: string }) => a.url !== url) };
     await ref.update({ checklist, updatedAt: FieldValue.serverTimestamp() });
+    return Response.json({ ok: true });
+  }
+
+  if (action === "set_transfer_mode") {
+    // null = volver a "sin elegir"; cualquier otro valor inválido se rechaza.
+    const transferMode = body.transferMode === null ? null : parseTransferMode(body.transferMode);
+    if (body.transferMode !== null && !transferMode) {
+      return Response.json({ error: "Modalidad de transferencia inválida." }, { status: 400 });
+    }
+    await ref.update({ transferMode, updatedAt: FieldValue.serverTimestamp() });
     return Response.json({ ok: true });
   }
 

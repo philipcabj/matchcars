@@ -9,6 +9,7 @@
 "use client";
 
 import { parseJsonResponse } from "@/lib/api-client";
+import { RUNA_CIUDADANO_URL, TransferMode } from "@/lib/transfer-mode";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
@@ -36,6 +37,7 @@ interface DocumentRequestItem {
 
 interface OperationPublicState {
   status: string;
+  transferMode: TransferMode | null;
   agencyName: string;
   buyerLabel: string;
   vehicle: { brand: string; model: string; year: number | null; coverUrl: string | null };
@@ -299,6 +301,29 @@ export default function BuyerOperationPage() {
             ))}
           </div>
         </div>
+
+        {op.transferMode === "runa" && op.status === "en_curso" && (
+          <div className="rounded-2xl border border-accent/30 bg-accent/5 p-6">
+            <p className="text-sm font-semibold">La transferencia se hace 100% online (RUNA)</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              No hace falta ir al Registro. Para tu parte vas a necesitar:
+            </p>
+            <ul className="mt-2 list-disc pl-5 text-xs leading-relaxed">
+              <li>Tu DNI a mano y el celular para validar tu identidad (foto y DNI de los dos lados).</li>
+              <li>Firma digital habilitada. Sacala antes, porque es lo que más demora.</li>
+              <li>Cuando te avisen, entrar a RUNA, completar tus datos y firmar el 08 digital después del vendedor.</li>
+              <li>Pagar el arancel (0,8% del valor) desde RUNA. Al acreditarse vas a ver el título digital a tu nombre.</li>
+            </ul>
+            <a
+              href={RUNA_CIUDADANO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-3 inline-block rounded-lg border border-accent/40 bg-card px-3 py-1.5 text-xs font-semibold text-accent"
+            >
+              🔗 Ir a RUNA
+            </a>
+          </div>
+        )}
 
         {signableEntries.length > 0 && (
           <div className="flex flex-col gap-3">

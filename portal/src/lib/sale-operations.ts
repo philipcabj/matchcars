@@ -3,6 +3,7 @@
 // (sin conexión a ninguna financiera) y parte de pago, agrupados en una sola
 // entidad colgada de un lead. Ver saleOperations/{id} en Firestore.
 import type { DocumentData } from "@/lib/pdf/SaleDocuments";
+import type { TransferMode } from "@/lib/transfer-mode";
 export type ChecklistStepStatus = "pendiente" | "hecho";
 
 export interface ChecklistAttachment {
@@ -237,6 +238,9 @@ export interface SaleOperation {
   // cierre real y no quede para siempre como una elección que se puede tocar
   // sin querer.
   metodoPagoConfirmado: boolean;
+  // Digital por RUNA o presencial en el Registro (ver lib/transfer-mode.ts).
+  // null = todavía no se eligió; las operaciones viejas no lo tienen.
+  transferMode: TransferMode | null;
   // Token del portal público del comprador (portal.matchcars.app/mi-operacion/{token})
   // — se genera una sola vez al crear la operación, sin importar si el
   // comprador tiene cuenta en MatchCars o no (ver leads/[id]/operation/route.ts).

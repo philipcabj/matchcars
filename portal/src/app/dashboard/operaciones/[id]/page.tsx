@@ -20,6 +20,15 @@ import { loadCatalogMakes, loadCatalogModels } from "@/lib/catalog";
 import { analyzeMarketPrice } from "@/lib/pricing";
 import { TRAMITE_FORMULARIO_08_URL, TRAMITE_INFORME_DOMINIO_URL, TRAMITE_VERIFICACION_POLICIAL_URL } from "@/lib/tramites-oficiales";
 import {
+  estimateTransferFee,
+  RUNA_CIUDADANO_URL,
+  runaAvailable,
+  STEP_COPY,
+  TRANSFER_FEE_MIN_MRPA_AUTO,
+  TRANSFER_MODE_LABELS,
+  TransferMode,
+} from "@/lib/transfer-mode";
+import {
   ChecklistItem,
   MetodoPagoResto,
   SaleOperation,
@@ -367,6 +376,7 @@ export default function OperationDetailPage() {
           onError={setError}
           nextKey={nextItem?.key ?? null}
           onOptimisticUpdate={updateChecklistLocally}
+          onOptimisticOpUpdate={updateOpLocally}
         />
       </div>
 
@@ -507,6 +517,7 @@ function ChecklistSection({
   onError,
   nextKey,
   onOptimisticUpdate,
+  onOptimisticOpUpdate,
 }: {
   op: SaleOperation;
   agency: ReturnType<typeof useAgencyMe>["data"];
@@ -516,6 +527,7 @@ function ChecklistSection({
   onError: (msg: string | null) => void;
   nextKey: string | null;
   onOptimisticUpdate: (key: string, patch: Partial<ChecklistItem>) => void;
+  onOptimisticOpUpdate: (patch: Partial<SaleOperation>) => void;
 }) {
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [generatingKey, setGeneratingKey] = useState<string | null>(null);
@@ -529,6 +541,17 @@ function ChecklistSection({
   // documento que se generó).
   const [senaReadyToSend, setSenaReadyToSend] = useState(false);
   const { getIdToken } = useAuth();
+  // Optimista: se ve al toque; si el PATCH falla, onChanged() trae el valor
+  // real del servidor.
+  const transferMode = op.transferMode ?? null;
+  const setTransferMode = async (mode: TransferMode | null) => {
+    onOptimisticOpUpdate({ transferMode: mode });
+    try {
+      await patch({ action: "set_transfer_mode", transferMode: mode });
+    } catch {
+      onChanged();
+    }
+  };
 
   // Fase activa = la primera que tiene algún ítem pendiente — se expande
   // sola. Las demás arrancan colapsadas, pero se pueden abrir a mano (ej.
@@ -649,6 +672,36 @@ function ChecklistSection({
       const veh = op.vehicleSnapshot;
       const carLabel = `${veh?.brand ?? ""} ${veh?.model ?? ""} ${veh?.year ?? ""}`.trim() || "—";
       const precio = veh?.price ? `${veh?.currency ?? "ARS"} ${veh.price.toLocaleString("es-AR")}` : "—";
+      if (transferMode === "runa") {
+        // En RUNA el que inicia es el TITULAR registral (persona física) —
+        // en consignación es el dueño del auto, no la agencia.
+        const tipoVenta = op.metodoPago ? METODO_PAGO_LABELS[op.metodoPago] : "—";
+        const fee = veh?.price ? `${veh.currency ?? "ARS"} ${estimateTransferFee(veh.price, "runa").toLocaleString("es-AR")}` : "—";
+        const runaText = [
+          "DATOS PARA INICIAR LA TRANSFERENCIA EN RUNA",
+          "",
+          "AUTO",
+          `Marca/Modelo/Año: ${carLabel}`,
+          `Patente: ${licensePlate || "—"}`,
+          "",
+          "TITULAR (inicia en RUNA, tiene que ser persona física)",
+          "Nombre y DNI: completar",
+          `Gestiona: ${agency?.agencyName || "—"}`,
+          "",
+          "COMPRADOR",
+          `Nombre: ${op.buyerLabel || "—"}`,
+          `Email: ${op.buyerContactEmail || "—"}`,
+          "",
+          `Precio de venta a declarar: ${precio}`,
+          `Tipo de venta: ${tipoVenta}`,
+          `Arancel estimado (0,8%): ${fee}, sin mínimos ni sellos provinciales`,
+          "",
+          "Los dos necesitan firma digital habilitada y DNI para validarse en RUNA.",
+        ].join("\n");
+        await navigator.clipboard.writeText(runaText);
+        alert("Copiado. Mandáselo al titular para que inicie en RUNA.");
+        return;
+      }
       const text = [
         "DATOS PARA LA PRECARGA DEL FORMULARIO 08 (DNRPA)",
         "",
@@ -680,6 +733,8 @@ function ChecklistSection({
     const remaining = daysUntil(item.dueAt);
     const overdue = remaining !== null && remaining < 0 && item.status !== "hecho";
     const soon = remaining !== null && remaining >= 0 && remaining <= 3 && item.status !== "hecho";
+    const copy = transferMode ? STEP_COPY[transferMode][item.key] : undefined;
+    const label = copy?.label ?? item.label;
     return (
       <div key={item.key} className="rounded-lg border border-border bg-background p-3">
         <div className="flex items-start gap-3">
@@ -693,10 +748,11 @@ function ChecklistSection({
           </button>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <p className={`text-sm font-semibold ${item.status === "hecho" ? "text-muted-foreground line-through" : ""}`}>{item.label}</p>
+              <p className={`text-sm font-semibold ${item.status === "hecho" ? "text-muted-foreground line-through" : ""}`}>{label}</p>
               {overdue && <span className="rounded-full bg-error/15 px-2 py-0.5 text-[10px] font-bold text-error">Vencido</span>}
               {soon && <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-bold text-amber-600">Vence pronto</span>}
             </div>
+            {copy?.hint && item.status !== "hecho" && <p className="mt-1 text-xs text-muted-foreground">{copy.hint}</p>}
 
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <select
@@ -790,15 +846,15 @@ function ChecklistSection({
                     disabled={copyingF08}
                     className="rounded-md border border-accent/40 bg-accent/5 px-2 py-1 text-xs font-semibold text-accent disabled:opacity-50"
                   >
-                    {copyingF08 ? "Copiando…" : "📋 Copiar resumen para la precarga"}
+                    {copyingF08 ? "Copiando…" : transferMode === "runa" ? "📋 Copiar datos para RUNA" : "📋 Copiar resumen para la precarga"}
                   </button>
                   <a
-                    href={TRAMITE_FORMULARIO_08_URL}
+                    href={transferMode === "runa" ? RUNA_CIUDADANO_URL : TRAMITE_FORMULARIO_08_URL}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="rounded-md border border-accent/40 bg-accent/5 px-2 py-1 text-xs font-semibold text-accent"
                   >
-                    🔗 Precarga oficial (DNRPA)
+                    {transferMode === "runa" ? "🔗 Abrir RUNA" : "🔗 Precarga oficial (DNRPA)"}
                   </a>
                 </>
               )}
@@ -810,6 +866,16 @@ function ChecklistSection({
                   className="rounded-md border border-accent/40 bg-accent/5 px-2 py-1 text-xs font-semibold text-accent"
                 >
                   🔗 Cómo y dónde hacerla (DNRPA)
+                </a>
+              )}
+              {item.key === "transferencia" && transferMode === "runa" && (
+                <a
+                  href={RUNA_CIUDADANO_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-md border border-accent/40 bg-accent/5 px-2 py-1 text-xs font-semibold text-accent"
+                >
+                  🔗 Abrir RUNA
                 </a>
               )}
             </div>
@@ -923,10 +989,96 @@ function ChecklistSection({
                 <span className="text-xs text-muted-foreground">{expanded ? "▲" : "▼"}</span>
               </div>
             </button>
-            {expanded && <div className="mt-3 flex flex-col gap-2">{items.map(renderItem)}</div>}
+            {expanded && (
+              <div className="mt-3 flex flex-col gap-2">
+                {phase.name === "Trámites" && (
+                  <TransferModePicker
+                    mode={transferMode}
+                    onChange={setTransferMode}
+                    price={op.vehicleSnapshot?.price ?? 0}
+                    currency={op.vehicleSnapshot?.currency ?? "ARS"}
+                    disabled={op.status !== "en_curso"}
+                  />
+                )}
+                {items.map(renderItem)}
+              </div>
+            )}
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// Elegir cómo se transfiere: RUNA (online, 0,8%) o Registro (presencial,
+// 1%). Muestra el arancel estimado de cada camino para que la agencia le
+// pueda decir al cliente cuánto ahorra. Ver lib/transfer-mode.ts.
+function TransferModePicker({
+  mode,
+  onChange,
+  price,
+  currency,
+  disabled,
+}: {
+  mode: TransferMode | null;
+  onChange: (mode: TransferMode | null) => void;
+  price: number;
+  currency: string;
+  disabled: boolean;
+}) {
+  const fmt = (n: number) => `${currency} ${n.toLocaleString("es-AR")}`;
+  const options: { mode: TransferMode; icon: string; desc: string }[] = [
+    { mode: "runa", icon: "💻", desc: "100% online, sin ir al Registro. Firman los dos con firma digital." },
+    { mode: "presencial", icon: "🏛️", desc: "08 con firma certificada y turno en el Registro Seccional." },
+  ];
+  const savings = price > 0 ? estimateTransferFee(price, "presencial") - estimateTransferFee(price, "runa") : 0;
+  return (
+    <div className="rounded-lg border border-border bg-background p-3">
+      <p className="text-xs font-semibold">¿Cómo se hace la transferencia?</p>
+      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {options.map((o) => {
+          const selected = mode === o.mode;
+          const fee = estimateTransferFee(price, o.mode);
+          return (
+            <button
+              key={o.mode}
+              type="button"
+              disabled={disabled}
+              onClick={() => onChange(selected ? null : o.mode)}
+              className={`flex flex-col gap-1 rounded-lg border p-3 text-left transition disabled:opacity-60 ${
+                selected ? "border-accent bg-accent/5" : "border-border bg-card hover:border-accent/50"
+              }`}
+            >
+              <span className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                {o.icon} {TRANSFER_MODE_LABELS[o.mode]}
+                {o.mode === "runa" && !runaAvailable() && (
+                  <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-bold text-amber-600">Desde el 4/1/2027</span>
+                )}
+              </span>
+              <span className="text-xs text-muted-foreground">{o.desc}</span>
+              <span className="text-xs">
+                Arancel {o.mode === "runa" ? "0,8%" : "1%"}
+                {fee > 0 && <> ≈ <span className="font-semibold">{fmt(fee)}</span></>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {savings > 0 && mode !== "presencial" && (
+        <p className="mt-2 text-xs text-success">Por RUNA el comprador ahorra ≈ {fmt(savings)} de arancel.</p>
+      )}
+      {mode === "runa" && (
+        <p className="mt-2 rounded-md bg-warning/10 p-2 text-xs leading-relaxed">
+          RUNA es solo entre <strong>personas físicas</strong>: sirve si el auto está a nombre de un particular (por ejemplo, en
+          consignación). Si está a nombre de la agencia como empresa, va presencial. Titular y comprador necesitan{" "}
+          <strong>firma digital habilitada</strong> y DNI.
+        </p>
+      )}
+      <p className="mt-2 text-[11px] text-muted-foreground">
+        Estimado sobre el precio publicado. El Registro puede usar la tabla de valuación DNRPA si es mayor, hay un mínimo (
+        {TRANSFER_FEE_MIN_MRPA_AUTO.runa} MRPA digital / {TRANSFER_FEE_MIN_MRPA_AUTO.presencial} presencial) y pueden sumarse sellos
+        provinciales.
+      </p>
     </div>
   );
 }
