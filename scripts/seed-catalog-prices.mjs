@@ -20,7 +20,12 @@
 //   SW5 … SW27). Esos modelos se fusionan con el primero de la serie y se
 //   listan en el reporte para revisarlos.
 // - Hay precios con los miles recortados ("242" = 242.000).
-// - Todos los valores están en USD.
+// - Los valores están en MILES DE PESOS (verificado: el Corolla XLI 0km figura
+//   como 42715 y su precio oficial de enero de 2026 era $ 42.715.000), aunque
+//   la columna diga USD. La columna 0km mezcla pesos y dólares según la marca
+//   ("0KM EN US$") sin decir cuál en cada fila: no se carga.
+// - Algunos títulos de modelo quedaron como si fueran una versión del modelo
+//   anterior ("S-10 PICK - UP" dentro de PRISMA): ver HEADINGS.
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -46,7 +51,8 @@ const Papa = require("papaparse");
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ZERO_KM_YEAR_IN_LEGACY_CSV = 2026;
 const SOURCE_NAME = "Guía de precios de referencia";
-const CURRENCY = "USD";
+const CURRENCY = "ARS";
+const UNIT = 1000;
 
 // ─── Argumentos ──────────────────────────────────────────────────────────────
 
@@ -57,8 +63,8 @@ function arg(name, fallback) {
 const WRITE = process.argv.includes("--write");
 const CSV_PATH = path.resolve(arg("csv", path.join(ROOT, "data", "price_reference_flat.csv")));
 const REPORT_PATH = path.resolve(arg("report", path.join(ROOT, "data", "reports", "catalog-seed-review.csv")));
-// Fecha de los datos: la del commit que agregó el CSV (no hay una más precisa).
-const SOURCE_DATE = new Date(`${arg("source-date", "2026-07-28")}T00:00:00Z`);
+// Fecha de los datos: coincide con la guía de la CCA de enero de 2026.
+const SOURCE_DATE = new Date(`${arg("source-date", "2026-01-31")}T00:00:00Z`);
 if (Number.isNaN(SOURCE_DATE.getTime())) throw new Error("--source-date inválida (usar AAAA-MM-DD)");
 
 // ─── Lectura del CSV ─────────────────────────────────────────────────────────
@@ -80,6 +86,66 @@ const rows = parsed.data
 
 const report = [];
 const addReport = (type, brand, model, version, detail) => report.push({ type, brand, model, version, detail });
+
+// ─── Títulos de modelo cargados como versión ─────────────────────────────────
+// Desde esa fila hasta el próximo modelo, las versiones son de otro modelo.
+
+const HEADINGS = {
+  "BMW|135|218 i": "218 i",
+  "BMW|135|220 i": "220 i",
+  "CHEVROLET|MERIVA|MONTANA PICK - UP": "MONTANA PICK - UP",
+  "CHEVROLET|PRISMA|S-10 PICK - UP": "S10 PICK - UP",
+  "CHEVROLET|SPARK|SPARK EUV": "SPARK EUV",
+  "FIAT|DOBLÓ|DOBLÓ CARGO": "DOBLÓ CARGO",
+  "FIAT|FIORINO|FIORINO QUBO": "FIORINO QUBO",
+  "GEELY|EMGRAND X7|EX5": "EX5",
+  "HYUNDAI|ISUZU|D-MAX PICK UP": "ISUZU|D-MAX PICK - UP",
+  "JEEP|COMPASS|GLADIATOR PICK-UP": "GLADIATOR PICK - UP",
+  "LAND ROVER|RANGE ROVER|RANGE ROVER EVOQUE": "RANGE ROVER EVOQUE",
+  "MERCEDES BENZ|GT 63|MERCEDES-AMG GT c": "AMG GT C",
+  "MERCEDES BENZ|GT 63|MERCEDES-AMG GT 4": "AMG GT 4",
+  "MERCEDES BENZ|GT 63|MERCEDES-AMG GT R": "AMG GT R",
+  "MERCEDES BENZ|GT 63|MERCEDES-AMG GT s": "AMG GT S",
+  "NISSAN|COUPE|FRONTIER PICK - UP": "FRONTIER PICK - UP",
+  "PEUGEOT|208|301": "301",
+  "PEUGEOT|RCZ|TRAVELLER": "TRAVELLER",
+  "PORSCHE|911 TURBO PDK|BOXSTER 718": "BOXSTER 718",
+  "PORSCHE|PANAMERA|SPYDER 718": "SPYDER 718",
+  "PORSCHE|PANAMERA|TAYCAN (ELECTRICO)": "TAYCAN",
+  "RENAULT|DUSTER|DUSTER OROCH PICK - UP": "DUSTER OROCH PICK - UP",
+  "RENAULT|KANGOO II EXPRESS|KANGOO II VERSION PASAJEROS": "KANGOO II",
+  "RENAULT|KWID|KWID E-TECH": "KWID E-TECH",
+  "RENAULT|MEGANE III|MEGANE E-TECH": "MEGANE E-TECH",
+  "VOLVO|ZANELLA|FORCE TRUCK": "ZANELLA|FORCE TRUCK",
+};
+{
+  let block = "";
+  let heading = null;
+  const kept = [];
+  for (const r of rows) {
+    const here = `${r.brand}|${r.model}`;
+    if (here !== block) [block, heading] = [here, null];
+    const found = HEADINGS[`${here}|${r.version}`];
+    if (found) {
+      if (found !== heading) addReport("titulo_como_version", r.brand, r.model, r.version, `modelo aparte: "${found}"`);
+      heading = found;
+      continue;
+    }
+    if (heading) {
+      const [model, brand] = heading.split("|").reverse();
+      r.model = model;
+      if (brand) r.brand = brand;
+    }
+    // "NISSAN COUPE" es el 370 Z.
+    if (here === "NISSAN|COUPE" && !heading) r.model = "370 Z";
+    // Citroën C3 y DS 3 autocompletados como C 4 … C 51 y DS 4 … DS 19.
+    const n = Number(r.model.match(/^(?:C|DS) (\d+)$/)?.[1]);
+    if (r.brand === "CITROEN" && n && (n > 5 || (n === 5 && /^5P/.test(r.version)) || (n === 4 && /^5P 1,4 i/.test(r.version)))) r.model = "C 3";
+    if (r.brand === "DS AUTOMOBILES" && n && /^(3P|CABRIO)/.test(r.version)) r.model = "DS 3";
+    kept.push(r);
+  }
+  rows.splice(0, rows.length, ...kept);
+}
 
 // ─── Modelos autocompletados por Excel ───────────────────────────────────────
 // Un modelo es autocompletado si: termina en número, viene justo después de la
@@ -156,14 +222,15 @@ for (const r of rows) {
   if (!rawPrice || rawPrice.toLowerCase() === "null") continue;
   // En esta guía Excel recortó los miles: "242" es 242.000 (verificado contra
   // los años vecinos). Solo acá: la lectura general no adivina unidades.
-  const price = parsePriceInput(/^\d{1,3}$/.test(rawPrice) ? Number(rawPrice) * 1000 : rawPrice);
+  const parsedPrice = parsePriceInput(/^\d{1,3}$/.test(rawPrice) ? Number(rawPrice) * 1000 : rawPrice);
+  const price = parsedPrice === null ? null : parsedPrice * UNIT;
   if (price === null || !Number.isInteger(r.year)) {
     invalidPrices++;
     addReport("precio_invalido", r.brand, r.model, r.version, `año ${r.year}: "${rawPrice.replace(/\s+/g, " ")}"`);
     continue;
   }
   if (r.year === ZERO_KM_YEAR_IN_LEGACY_CSV) {
-    v.price0km = price;
+    continue; // moneda dudosa, ver arriba
   } else {
     // Si dos filas caen en la misma versión y año (por la fusión), queda la primera.
     v.usedByYear[String(r.year)] ??= price;
@@ -254,6 +321,11 @@ fs.writeFileSync(
   "utf8",
 );
 
+// Copia local para revisar antes de escribir.
+if (process.argv.includes("--dump")) {
+  fs.writeFileSync(arg("dump", ""), JSON.stringify({ prices: [...priceDocs.values()], brands: [...brandDocs.values()], versions: [...catalogDocs.values()] }));
+}
+
 const count = (type) => report.filter((r) => r.type === type).length;
 const with0km = [...priceDocs.values()].filter((p) => p.price0km !== null).length;
 console.log(`Filas leídas: ${rows.length}`);
@@ -292,6 +364,24 @@ function comparable(value) {
   return value;
 }
 const same = (a, b) => JSON.stringify(comparable(a)) === JSON.stringify(comparable(b));
+
+// Lo que cargó este mismo script y ya no corresponde (la versión pasó a otro
+// modelo). Los precios de otra fuente no se tocan.
+async function removeStale() {
+  const old = await db.collection(PRICES).where("sourceName", "==", SOURCE_NAME).select().get();
+  const stale = old.docs.filter((d) => !priceDocs.has(d.id));
+  const writer = db.bulkWriter();
+  for (const d of old.docs) {
+    // Historial de la carga anterior: estaba en dólares y con otra fecha.
+    writer.delete(d.ref.collection(PRICE_HISTORY).doc("2026-07"));
+  }
+  for (const d of stale) {
+    writer.delete(d.ref);
+    if (!catalogDocs.has(d.id)) writer.delete(db.collection(CATALOG_VERSIONS).doc(d.id));
+  }
+  await writer.close();
+  console.log(`Mal ubicados que se borran: ${stale.length}`);
+}
 
 async function syncCollection(collection, docs) {
   const ids = [...docs.keys()];
@@ -332,5 +422,6 @@ await syncCollection(CATALOG_VERSIONS, catalogDocs);
 await syncCollection(CATALOG_BRANDS, brandDocs);
 await syncCollection(PRICES, priceDocs);
 await syncCollection(PRICES, historyDocs);
+await removeStale(); // al final: mientras corre, nunca faltan precios
 console.log("Listo.");
 process.exit(0);

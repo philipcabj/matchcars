@@ -1,39 +1,28 @@
 // marketplace/src/app/api/tasador/route.ts
-// Único endpoint del tasador — de solo lectura/cálculo, no escribe nada.
-// ?action=makes | models&make=X | years&brand=&model= | analyze&brand=&model=&year=&currency=
-import { getCatalogMakes, getCatalogModels } from "@/lib/catalog";
-import { analyzeMarketPrice, getAvailableYears } from "@/lib/pricing-admin";
+// Único endpoint del tasador, de solo lectura: devuelve la guía y la página hace
+// la cuenta. ?action=brands | versions&brand=<slug>&models=<slug,slug>
+import { getGuideBrands, getGuideVersions, getUsdToArsRate } from "@/lib/pricing-admin";
 import { NextRequest } from "next/server";
+
+// La guía cambia pocas veces al año.
+const headers = { "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400" };
 
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
   const action = searchParams.get("action");
 
   try {
-    if (action === "makes") {
-      return Response.json({ makes: await getCatalogMakes() });
+    if (action === "brands") {
+      const [brands, { rate }] = await Promise.all([getGuideBrands(), getUsdToArsRate()]);
+      return Response.json({ brands, rate }, { headers });
     }
 
-    if (action === "models") {
-      const make = searchParams.get("make") || "";
-      return Response.json({ models: await getCatalogModels(make) });
-    }
-
-    if (action === "years") {
+    if (action === "versions") {
       const brand = searchParams.get("brand") || "";
-      const model = searchParams.get("model") || "";
-      return Response.json({ years: await getAvailableYears(brand, model) });
-    }
-
-    if (action === "analyze") {
-      const brand = searchParams.get("brand") || "";
-      const model = searchParams.get("model") || "";
-      const year = Number(searchParams.get("year"));
-      const currency = searchParams.get("currency") === "USD" ? "USD" : "ARS";
-      if (!brand || !model || !year) {
-        return Response.json({ error: "Faltan marca, modelo o año." }, { status: 400 });
-      }
-      return Response.json(await analyzeMarketPrice(brand, model, year, currency));
+      const models = (searchParams.get("models") || "").split(",").filter(Boolean);
+      // Firestore admite hasta 30 valores en un "in".
+      if (!brand || !models.length || models.length > 30) return Response.json({ error: "Falta la marca o el modelo." }, { status: 400 });
+      return Response.json({ versions: await getGuideVersions(brand, models) }, { headers });
     }
 
     return Response.json({ error: "Acción inválida." }, { status: 400 });

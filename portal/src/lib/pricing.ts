@@ -1,9 +1,10 @@
 // portal/src/lib/pricing.ts
-// Copia de lib/pricing.ts (raíz) para el formulario de Publicar auto del
-// portal: mismo cálculo de "promedio de mercado" que ya usa la app (autos
-// publicados en MatchCars primero, guía de precios de referencia si no hay
-// datos propios suficientes). Client-side, mismos reads que hace la app.
+// Versión para el portal de lib/pricing.ts (raíz): primero la guía de precios,
+// y si no tiene ese auto, los avisos publicados en MatchCars. La cuenta es la
+// misma que en la app (shared/guide-math.ts).
 import { db } from "@/lib/firebase-client";
+import { findModel, groupModels, summarize } from "@/shared/guide-math";
+import { brandSlug, CATALOG_BRANDS, PRICES } from "@/shared/vehicle-catalog";
 import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 
 export interface MarketAnalysis {
@@ -50,121 +51,57 @@ export async function getUsdToArsRate(): Promise<{ rate: number; source: string 
   return { rate: fallbackRate, source: "Referencia interna de MatchCars" };
 }
 
-function normalizePrice(val: unknown): number {
-  let v = Number(val);
-  if (isNaN(v) && typeof val === "string") {
-    v = Number(val.replace(",", ".").replace(/\s/g, ""));
-  }
-  if (isNaN(v) || v <= 0) return 0;
-  if (v < 100 || (v < 1000 && !Number.isInteger(v))) return v * 1000;
-  return v;
-}
+const NO_DATA: MarketAnalysis = { min: 0, max: 0, avg: 0, count: 0 };
+const HIDDEN = ["deleted", "rejected", "rejected_limit", "blocked", "sold", "pending", "pending_review"];
 
+// min y max son la versión más barata y la más cara de ese modelo y año; avg, la
+// del medio.
 export async function analyzeMarketPrice(
   brand: string,
   model: string,
   year: number,
   currency: "ARS" | "USD",
-  excludeId?: string
 ): Promise<MarketAnalysis> {
+  if (!brand?.trim() || !model?.trim() || !Number(year) || !currency) return NO_DATA;
+
   try {
-    if (!brand || !model || !year || !currency) return { min: 0, max: 0, avg: 0, count: 0 };
-
-    const normalizedBrand = brand.trim();
-    const normalizedModel = model.trim();
-    const yearNumber = Number(year);
-    if (!normalizedBrand || !normalizedModel || !yearNumber) return { min: 0, max: 0, avg: 0, count: 0 };
-
-    const targetCurrency = currency === "ARS" ? "USD" : currency;
-    const brandCandidates = Array.from(
-      new Set([normalizedBrand, normalizedBrand.toUpperCase(), normalizedBrand.toLowerCase()])
-    );
-    const targetModel = normalizedModel.toLowerCase();
-
-    try {
-      const listingsSnap = await getDocs(
-        query(
-          collection(db, "vehicles"),
-          where("brand", "in", brandCandidates),
-          where("year", "==", yearNumber),
-          where("currency", "==", currency)
-        )
-      );
-      const prices: number[] = [];
-      listingsSnap.forEach((docSnap) => {
-        if (excludeId && docSnap.id === excludeId) return;
-        const data = docSnap.data();
-        if (data.status === "deleted") return;
-        if (String(data.model || "").toLowerCase() !== targetModel) return;
-        if (data.price && !isNaN(data.price)) prices.push(Number(data.price));
-      });
-      if (prices.length > 0) {
-        const min = Math.min(...prices);
-        const max = Math.max(...prices);
-        const avg = prices.reduce((a, b) => a + b, 0) / prices.length;
-        return { min, max, avg, count: prices.length, source: "listings" };
+    const slug = brandSlug(brand);
+    const brandDoc = slug ? await getDoc(doc(db, CATALOG_BRANDS, slug)) : null;
+    const found = findModel(groupModels(brandDoc?.data()?.models ?? []), model);
+    if (found) {
+      const snap = await getDocs(query(collection(db, PRICES), where("brandSlug", "==", slug), where("modelSlug", "in", found.slugs)));
+      const result = summarize(snap.docs.map((d) => Number(d.data().usedByYear?.[String(year)])).filter((p) => p > 0));
+      if (result.count > 0) {
+        if (currency === "ARS") return { ...result, source: "reference" };
+        const { rate, source } = await getUsdToArsRate();
+        return { min: result.min / rate, max: result.max / rate, avg: result.avg / rate, count: result.count, source: "reference", exchangeRate: rate, exchangeRateSource: source };
       }
-    } catch (e) {
-      console.error("Error reading internal listings for price analysis", e);
-    }
-
-    try {
-      const refKey = `${normalizedBrand}_${normalizedModel}_${yearNumber}_${targetCurrency}`;
-      const refDoc = await getDoc(doc(db, "price_reference", refKey));
-      if (refDoc.exists()) {
-        const data = refDoc.data();
-        let min = normalizePrice(data.min);
-        let max = normalizePrice(data.max);
-        let avg = normalizePrice(data.avg);
-        const count = Number(data.count) || 0;
-        if (avg > 0 && count > 0) {
-          if (currency === "ARS" && targetCurrency === "USD") {
-            const { rate, source: rateSource } = await getUsdToArsRate();
-            min *= rate;
-            max *= rate;
-            avg *= rate;
-            return { min, max, avg, count, source: "reference", exchangeRate: rate, exchangeRateSource: rateSource };
-          }
-          return { min, max, avg, count, source: "reference" };
-        }
-      }
-
-      const refSnap = await getDocs(
-        query(
-          collection(db, "price_reference"),
-          where("brand", "in", brandCandidates),
-          where("year", "==", yearNumber),
-          where("currency", "==", targetCurrency)
-        )
-      );
-      const refPrices: number[] = [];
-      refSnap.forEach((d) => {
-        const data = d.data();
-        const modelStr = String(data.model || "").toLowerCase();
-        if (!targetModel || modelStr.includes(targetModel)) {
-          const v = normalizePrice(data.avg || data.price);
-          if (v > 0) refPrices.push(v);
-        }
-      });
-      if (refPrices.length > 0) {
-        let min = Math.min(...refPrices);
-        let max = Math.max(...refPrices);
-        let avg = refPrices.reduce((a, b) => a + b, 0) / refPrices.length;
-        const count = refPrices.length;
-        if (currency === "ARS" && targetCurrency === "USD") {
-          const { rate, source: rateSource } = await getUsdToArsRate();
-          min *= rate;
-          max *= rate;
-          avg *= rate;
-          return { min, max, avg, count, source: "reference", exchangeRate: rate, exchangeRateSource: rateSource };
-        }
-        return { min, max, avg, count, source: "reference" };
-      }
-    } catch (e) {
-      console.error("Error reading price_reference", e);
     }
   } catch (e) {
-    console.error("Error analyzing market price", e);
+    console.error("Error reading price guide", e);
   }
-  return { min: 0, max: 0, avg: 0, count: 0 };
+
+  // Con menos de tres avisos no se puede hablar de mercado.
+  try {
+    const name = brand.trim();
+    const snap = await getDocs(
+      query(
+        collection(db, "vehicles"),
+        where("brand", "in", Array.from(new Set([name, name.toUpperCase(), name.toLowerCase()]))),
+        where("year", "==", Number(year)),
+        where("currency", "==", currency),
+      ),
+    );
+    const prices: number[] = [];
+    snap.forEach((d) => {
+      const data = d.data();
+      if (data.published === false || HIDDEN.includes(data.status)) return;
+      if (String(data.model || "").trim().toLowerCase() !== model.trim().toLowerCase()) return;
+      if (Number(data.price) > 0) prices.push(Number(data.price));
+    });
+    if (prices.length >= 3) return { ...summarize(prices), source: "listings" };
+  } catch (e) {
+    console.error("Error reading internal listings for price analysis", e);
+  }
+  return NO_DATA;
 }

@@ -325,11 +325,11 @@ export function VehicleForm({
         >
           <div>
             <p className="text-xs font-bold">
-              Promedio de mercado: {values.currency} {Math.round(priceSuggestion.avg).toLocaleString("es-AR")}
+              Precio de mercado: {values.currency} {Math.round(priceSuggestion.avg).toLocaleString("es-AR")}
             </p>
             <p className="text-[11px] text-muted-foreground">
-              {priceSuggestion.count} publicaci{priceSuggestion.count === 1 ? "ón" : "ones"} similares · Min{" "}
-              {Math.round(priceSuggestion.min).toLocaleString("es-AR")} – Max{" "}
+              {priceSuggestion.source === "reference" ? "Guía de enero de 2026, según la versión" : `${priceSuggestion.count} publicaciones similares`} · De{" "}
+              {Math.round(priceSuggestion.min).toLocaleString("es-AR")} a{" "}
               {Math.round(priceSuggestion.max).toLocaleString("es-AR")}
             </p>
           </div>

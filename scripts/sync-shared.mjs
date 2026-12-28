@@ -15,7 +15,8 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // archivo de shared/ → carpetas destino (se agregan a medida que una fase los necesita)
 const TARGETS = {
-  "vehicle-catalog.ts": ["functions/src/shared"],
+  "vehicle-catalog.ts": ["functions/src/shared", "portal/src/shared", "marketplace/src/shared"],
+  "guide-math.ts": ["portal/src/shared", "marketplace/src/shared"],
 };
 
 const CHECK = process.argv.includes("--check");

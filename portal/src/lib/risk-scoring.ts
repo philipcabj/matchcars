@@ -4,6 +4,8 @@
 // que una publicación hecha desde el portal reciba la misma evaluación en
 // vez de quedar siempre en riskScore: 0 (ver agency/vehicles/route.ts).
 import { adminDb } from "@/lib/firebase-admin";
+import { findModel, groupModels, summarize } from "@/shared/guide-math";
+import { brandSlug, CATALOG_BRANDS, PRICES } from "@/shared/vehicle-catalog";
 import { Timestamp } from "firebase-admin/firestore";
 
 async function getConfigUsdToArsRate(): Promise<number> {
@@ -37,58 +39,44 @@ async function getUsdToArsRate(): Promise<number> {
   return getConfigUsdToArsRate();
 }
 
-function normalizePrice(val: unknown): number {
-  let v = Number(val);
-  if (isNaN(v) && typeof val === "string") v = Number(val.replace(",", ".").replace(/\s/g, ""));
-  if (isNaN(v) || v <= 0) return 0;
-  if (v < 100 || (v < 1000 && !Number.isInteger(v))) return v * 1000;
-  return v;
-}
+const HIDDEN = ["deleted", "rejected", "rejected_limit", "blocked", "sold", "pending", "pending_review"];
 
-// Solo el promedio de mercado, que es lo único que usa el scoring de riesgo
-// (a diferencia de portal/src/lib/pricing.ts, que además devuelve min/max
-// para mostrarlos en el form).
-async function getMarketAverage(brand: string, model: string, year: number, currency: "ARS" | "USD"): Promise<number> {
-  const normalizedBrand = brand.trim();
-  const normalizedModel = model.trim();
-  const targetModel = normalizedModel.toLowerCase();
-  const brandCandidates = Array.from(new Set([normalizedBrand, normalizedBrand.toUpperCase(), normalizedBrand.toLowerCase()]));
-
+// Precio de la versión más barata y de la más cara. Misma cuenta que
+// portal/src/lib/pricing.ts, con Admin SDK.
+async function getMarketRange(brand: string, model: string, year: number, currency: "ARS" | "USD"): Promise<{ min: number; max: number } | null> {
   try {
-    const snap = await adminDb
-      .collection("vehicles")
-      .where("brand", "in", brandCandidates)
-      .where("year", "==", year)
-      .where("currency", "==", currency)
-      .get();
-    const prices: number[] = [];
-    snap.forEach((d) => {
-      const data = d.data();
-      if (data.status === "deleted") return;
-      if (String(data.model || "").toLowerCase() !== targetModel) return;
-      if (data.price && !isNaN(data.price)) prices.push(Number(data.price));
-    });
-    if (prices.length > 0) return prices.reduce((a, b) => a + b, 0) / prices.length;
-  } catch {
-  }
-
-  try {
-    const targetCurrency = currency === "ARS" ? "USD" : currency;
-    const refKey = `${normalizedBrand}_${normalizedModel}_${year}_${targetCurrency}`;
-    const refDoc = await adminDb.doc(`price_reference/${refKey}`).get();
-    if (refDoc.exists) {
-      const data = refDoc.data() ?? {};
-      let avg = normalizePrice(data.avg);
-      const count = Number(data.count) || 0;
-      if (avg > 0 && count > 0) {
-        if (currency === "ARS" && targetCurrency === "USD") avg *= await getUsdToArsRate();
-        return avg;
+    const slug = brandSlug(brand);
+    const brandDoc = slug ? await adminDb.collection(CATALOG_BRANDS).doc(slug).get() : null;
+    const found = findModel(groupModels(brandDoc?.data()?.models ?? []), model);
+    if (found) {
+      const snap = await adminDb.collection(PRICES).where("brandSlug", "==", slug).where("modelSlug", "in", found.slugs).get();
+      const { min, max, count } = summarize(snap.docs.map((d) => Number(d.data().usedByYear?.[String(year)])).filter((p) => p > 0));
+      if (count > 0) {
+        const rate = currency === "USD" ? await getUsdToArsRate() : 1;
+        return { min: min / rate, max: max / rate };
       }
     }
   } catch {
   }
 
-  return 0;
+  try {
+    const name = brand.trim();
+    const snap = await adminDb
+      .collection("vehicles")
+      .where("brand", "in", Array.from(new Set([name, name.toUpperCase(), name.toLowerCase()])))
+      .where("year", "==", year)
+      .where("currency", "==", currency)
+      .get();
+    const prices = snap.docs
+      .map((d) => d.data())
+      .filter((v) => v.published !== false && !HIDDEN.includes(v.status) && String(v.model || "").trim().toLowerCase() === model.trim().toLowerCase())
+      .map((v) => Number(v.price))
+      .filter((p) => p > 0);
+    if (prices.length >= 3) return summarize(prices);
+  } catch {
+  }
+
+  return null;
 }
 
 export async function evaluateVehicleRiskServer(options: {
@@ -106,17 +94,17 @@ export async function evaluateVehicleRiskServer(options: {
   let score = 0;
 
   try {
-    const avg = await getMarketAverage(options.brand, options.model, options.year, options.currency);
-    if (avg > 0) {
-      if (options.price < avg * 0.6) {
+    const market = await getMarketRange(options.brand, options.model, options.year, options.currency);
+    if (market) {
+      if (options.price < market.min * 0.6) {
         flags.push("price_outlier");
         score += 4;
-      } else if (options.price > avg * 1.5) {
+      } else if (options.price > market.max * 1.5) {
         flags.push("price_high_outlier");
         score += 3;
       }
       const currentYear = new Date().getFullYear();
-      if (options.year >= currentYear && options.price < avg * 0.8) {
+      if (options.year >= currentYear && options.price < market.min * 0.8) {
         flags.push("year_price_mismatch");
         score += 2;
       }
