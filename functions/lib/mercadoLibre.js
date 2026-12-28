@@ -33,10 +33,14 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.mlWebhook = exports.mlCopyVehicleImages = exports.mlListItems = exports.mlKeepAlive = exports.mlDisconnect = exports.mlOAuthCallback = exports.mlOAuthStart = exports.MlHttpError = void 0;
+exports.mlPushVehicleChanges = exports.mlPublishVehicle = exports.mlListingOptions = exports.mlProcessNotification = exports.mlWebhook = exports.mlCopyVehicleImages = exports.mlListItems = exports.mlKeepAlive = exports.mlDisconnect = exports.mlOAuthCallback = exports.mlOAuthStart = exports.MlHttpError = void 0;
 exports.getMlAccessToken = getMlAccessToken;
 exports.mlGet = mlGet;
+exports.mlSend = mlSend;
 exports.mlItemToVehicleDraft = mlItemToVehicleDraft;
+exports.planMlSync = planMlSync;
+exports.buildMlItem = buildMlItem;
+exports.planMlPush = planMlPush;
 // functions/src/mercadoLibre.ts
 // Integración con Mercado Libre — Fase 1: conexión de la cuenta de ML de la
 // agencia vía OAuth + lectura de sus publicaciones de autos (MLA1744) ya
@@ -109,6 +113,7 @@ class MlHttpError extends Error {
         super(`ML ${path} ${status}: ${body.slice(0, 500)}`);
         this.status = status;
         this.path = path;
+        this.body = body;
     }
 }
 exports.MlHttpError = MlHttpError;
@@ -187,11 +192,20 @@ async function getMlAccessToken(sellerUid) {
     return refreshWithLease(sellerUid);
 }
 async function mlGet(sellerUid, path) {
+    return mlSend(sellerUid, "GET", path);
+}
+// POST/PUT con JSON. Algunas respuestas vienen vacías (204, p. ej. /items/validate OK).
+async function mlSend(sellerUid, method, path, body) {
     const token = await getMlAccessToken(sellerUid);
-    const res = await fetch(`${ML_API}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+    const res = await fetch(`${ML_API}${path}`, {
+        method,
+        headers: Object.assign({ Authorization: `Bearer ${token}`, Accept: "application/json" }, (body !== undefined ? { "Content-Type": "application/json" } : {})),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
     if (!res.ok)
-        throw new MlHttpError(res.status, path.split("?")[0], await res.text());
-    return (await res.json());
+        throw new MlHttpError(res.status, path.split("?")[0], text);
+    return (text ? JSON.parse(text) : null);
 }
 // ─── mlOAuthStart ───────────────────────────────────────────────────────────
 exports.mlOAuthStart = (0, https_1.onCall)({ region: "us-central1", cors: true }, async (request) => {
@@ -651,5 +665,297 @@ exports.mlWebhook = (0, https_1.onRequest)({ region: "us-central1", cors: false 
         console.error("mlWebhook", err);
     }
     res.status(200).send("ok");
+});
+// ─── mlProcessNotification ──────────────────────────────────────────────────
+// Fase 3: cada aviso que guarda mlWebhook se procesa acá. Siempre se consulta
+// el estado ACTUAL del aviso en ML (no se confía en el orden ni en la cantidad
+// de notificaciones: ML las reintenta y pueden llegar desordenadas).
+//   - Precio distinto en ML → se actualiza en MatchCars (+ priceHistory).
+//   - Aviso pausado/finalizado en ML → se pausa en MatchCars (published:false,
+//     igual que PATCH /api/agency/vehicles/[id]/visibility) con pausedBySync.
+//   - Aviso activo de nuevo → se republica SOLO si la pausa la hizo ML, nunca
+//     si la agencia lo pausó a mano.
+// Solo toca autos ya aprobados (status "available"): uno en revisión sigue su curso.
+const ITEM_TOPICS = new Set(["items", "items_prices"]);
+// Decide qué cambiar en el auto según el estado actual del aviso de ML (sin tocar la base).
+function planMlSync(v, item) {
+    var _a, _b, _c, _d, _e;
+    const activity = [];
+    const label = `${(_a = v.brand) !== null && _a !== void 0 ? _a : ""} ${(_b = v.model) !== null && _b !== void 0 ? _b : ""}`.trim() || "un auto";
+    const updates = {
+        "mercadoLibre.status": item.status,
+        "mercadoLibre.syncedAt": admin.firestore.FieldValue.serverTimestamp(),
+    };
+    const currency = item.currency_id === "USD" ? "USD" : "ARS";
+    if (item.price > 0 && (item.price !== v.price || currency !== v.currency)) {
+        updates.price = item.price;
+        updates.currency = currency;
+        updates.priceHistory = admin.firestore.FieldValue.arrayUnion({ price: item.price, currency, changedAt: new Date() });
+        activity.push(`Precio de ${label} actualizado desde Mercado Libre: ${(_c = v.currency) !== null && _c !== void 0 ? _c : "ARS"} ${Number((_d = v.price) !== null && _d !== void 0 ? _d : 0).toLocaleString("es-AR")} → ${currency} ${item.price.toLocaleString("es-AR")}`);
+    }
+    if (v.status === "available") {
+        const mlActive = item.status === "active";
+        if (!mlActive && v.published === true) {
+            updates.published = false;
+            updates["mercadoLibre.pausedBySync"] = true;
+            activity.push(`Se pausó ${label} porque el aviso de Mercado Libre está ${item.status === "closed" ? "finalizado" : "pausado"}`);
+        }
+        else if (mlActive && v.published !== true && ((_e = v.mercadoLibre) === null || _e === void 0 ? void 0 : _e.pausedBySync) === true) {
+            updates.published = true;
+            updates["mercadoLibre.pausedBySync"] = false;
+            activity.push(`Se republicó ${label} porque el aviso de Mercado Libre volvió a estar activo`);
+        }
+    }
+    if (Object.keys(updates).length > 2)
+        updates.updatedAt = admin.firestore.FieldValue.serverTimestamp();
+    return { updates, activity };
+}
+exports.mlProcessNotification = (0, firestore_1.onDocumentCreated)({ document: "mlNotifications/{notificationId}", region: "us-central1", secrets: [mlClientSecret, mpTokenKey] }, async (event) => {
+    var _a, _b, _c, _d;
+    const n = (_a = event.data) === null || _a === void 0 ? void 0 : _a.data();
+    if (!n)
+        return;
+    const ref = event.data.ref;
+    const db = admin.firestore();
+    const finish = (result, extra = {}) => ref.update(Object.assign({ processed: true, result, processedAt: admin.firestore.FieldValue.serverTimestamp() }, extra));
+    // Preguntas y mensajes: Fase 5 (por ahora quedan guardados sin procesar).
+    if (!ITEM_TOPICS.has(n.topic))
+        return finish("ignored_topic");
+    const itemId = (_c = /MLA\d+/.exec(String((_b = n.resource) !== null && _b !== void 0 ? _b : ""))) === null || _c === void 0 ? void 0 : _c[0];
+    const sellerUid = (_d = n.sellerUid) !== null && _d !== void 0 ? _d : null;
+    if (!itemId || !sellerUid)
+        return finish("no_item_or_seller");
+    const matches = await db.collection("vehicles").where("mercadoLibre.itemId", "==", itemId).get();
+    const vehicleDoc = matches.docs.find((d) => d.data().userId === sellerUid && d.data().status !== "deleted");
+    if (!vehicleDoc)
+        return finish("not_imported");
+    let item;
+    try {
+        item = await mlGet(sellerUid, `/items/${itemId}`);
+    }
+    catch (err) {
+        if (err instanceof MlHttpError && err.status === 404)
+            return finish("item_not_found");
+        console.error("mlProcessNotification", itemId, err);
+        return finish("error", { error: String(err instanceof Error ? err.message : err).slice(0, 500) });
+    }
+    let activity = [];
+    await db.runTransaction(async (tx) => {
+        const v = (await tx.get(vehicleDoc.ref)).data();
+        if (!v)
+            return;
+        const plan = planMlSync(v, item);
+        activity = plan.activity; // reasignar (no acumular): la transacción puede reintentarse
+        tx.update(vehicleDoc.ref, plan.updates);
+    });
+    // Mismo formato que portal/src/lib/activity-log.ts, con "Mercado Libre" como autor.
+    for (const summary of activity) {
+        await db.collection(`agencies/${sellerUid}/activity`).add({
+            actorUid: "mercadolibre",
+            actorName: "Mercado Libre",
+            entityType: "vehicle",
+            entityId: vehicleDoc.id,
+            summary,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+    }
+    return finish(activity.length ? "synced" : "no_changes", { vehicleId: vehicleDoc.id });
+});
+// ─── Fase 4: publicar en ML desde MatchCars ─────────────────────────────────
+// Publicar cuesta plata de la cuenta de ML de la agencia: solo dueño y gerente.
+async function resolvePublisherAgency(uid) {
+    const membership = await admin.firestore().doc(`agencyMemberships/${uid}`).get();
+    if (!membership.exists)
+        return uid;
+    const { agencyId, role } = membership.data();
+    if (role !== "owner" && role !== "manager") {
+        throw new https_1.HttpsError("permission-denied", "Solo el dueño o un gerente de la agencia pueden publicar en Mercado Libre.");
+    }
+    return agencyId;
+}
+async function loadPublishableVehicle(agencyId, vehicleId) {
+    var _a;
+    if (typeof vehicleId !== "string" || !vehicleId)
+        throw new https_1.HttpsError("invalid-argument", "Falta el auto.");
+    const snap = await admin.firestore().doc(`vehicles/${vehicleId}`).get();
+    const v = snap.data();
+    if (!v || v.userId !== agencyId)
+        throw new https_1.HttpsError("not-found", "No encontramos ese auto.");
+    if (v.status !== "available")
+        throw new https_1.HttpsError("failed-precondition", "Solo se pueden publicar en Mercado Libre autos ya aprobados.");
+    if (((_a = v.mercadoLibre) === null || _a === void 0 ? void 0 : _a.itemId) && v.mercadoLibre.status !== "closed") {
+        throw new https_1.HttpsError("already-exists", "Este auto ya está publicado en Mercado Libre.");
+    }
+    return { ref: snap.ref, v };
+}
+// Nuestros valores (portal/src/lib/vehicle.ts) → valores de MLA1744.
+const FUEL_TO_ML = { Nafta: "Nafta", "Diésel": "Diésel", GNC: "Nafta/GNC", "Híbrido": "Híbrido/Nafta", "Eléctrico": "Eléctrico" };
+const BODY_TO_ML = { "Sedán": "Sedán", Hatchback: "Hatchback", SUV: "SUV", Pickup: "Pick-Up", Utilitario: "Furgón" };
+const PROVINCE_TO_ML = { CABA: "Capital Federal" };
+function buildMlItem(v, input) {
+    var _a, _b, _c, _d, _e, _f, _g, _h;
+    const attrs = [
+        { id: "BRAND", value_name: v.brand },
+        { id: "MODEL", value_name: v.model },
+        { id: "TRIM", value_name: input.trim },
+        { id: "VEHICLE_YEAR", value_name: String(v.year) },
+        { id: "KILOMETERS", value_name: `${Number(v.km) || 0} km` },
+        { id: "DOORS", value_name: String(input.doors) },
+    ];
+    if (FUEL_TO_ML[v.fuelType])
+        attrs.push({ id: "FUEL_TYPE", value_name: FUEL_TO_ML[v.fuelType] });
+    if (v.gearbox)
+        attrs.push({ id: "TRANSMISSION", value_name: v.gearbox });
+    if (BODY_TO_ML[v.bodyType])
+        attrs.push({ id: "VEHICLE_BODY_TYPE", value_name: BODY_TO_ML[v.bodyType] });
+    if (v.singleOwner)
+        attrs.push({ id: "SINGLE_OWNER", value_name: "Sí" });
+    if (v.negotiablePrice)
+        attrs.push({ id: "WITH_NEGOTIABLE_PRICE", value_name: "Sí" });
+    if ((_a = v.flags) === null || _a === void 0 ? void 0 : _a.tradeIn)
+        attrs.push({ id: "SALE_WITH_EXCHANGE", value_name: "Sí" });
+    const pictures = [(_b = v.images) === null || _b === void 0 ? void 0 : _b.cover, ...((_d = (_c = v.images) === null || _c === void 0 ? void 0 : _c.gallery) !== null && _d !== void 0 ? _d : [])].filter(Boolean).slice(0, 25).map((source) => ({ source }));
+    const province = (_e = v.location) === null || _e === void 0 ? void 0 : _e.province;
+    return Object.assign(Object.assign({ title: input.title.trim().slice(0, 60), category_id: CARS_CATEGORY, price: v.price, currency_id: v.currency === "USD" ? "USD" : "ARS", available_quantity: 1, buying_mode: "classified", listing_type_id: input.listingTypeId, condition: Number(v.km) === 0 ? "new" : "used", pictures, attributes: attrs }, (v.description ? { description: { plain_text: String(v.description).slice(0, 50000) } } : {})), (province
+        ? { location: { city: { name: (_g = (_f = v.location) === null || _f === void 0 ? void 0 : _f.city) !== null && _g !== void 0 ? _g : "" }, state: { name: (_h = PROVINCE_TO_ML[province]) !== null && _h !== void 0 ? _h : province }, country: { id: "AR" } } }
+        : {}));
+}
+// Errores de ML ({ message, cause: [{ type, message }] }) → lista legible.
+function mlErrorMessages(err) {
+    var _a;
+    if (!(err instanceof MlHttpError))
+        return ["No pudimos hablar con Mercado Libre. Probá de nuevo en un momento."];
+    try {
+        const j = JSON.parse(err.body);
+        const causes = ((_a = j.cause) !== null && _a !== void 0 ? _a : []).filter((c) => c.type !== "warning" && c.message).map((c) => c.message);
+        return causes.length ? causes : [j.message || `Mercado Libre respondió ${err.status}.`];
+    }
+    catch (_b) {
+        return [`Mercado Libre respondió ${err.status}.`];
+    }
+}
+exports.mlListingOptions = (0, https_1.onCall)({ region: "us-central1", cors: true, secrets: [mlClientSecret, mpTokenKey] }, async (request) => {
+    var _a, _b, _c, _d;
+    const uid = (_a = request.auth) === null || _a === void 0 ? void 0 : _a.uid;
+    if (!uid)
+        throw new https_1.HttpsError("unauthenticated", "Tenés que iniciar sesión.");
+    const agencyId = await resolvePublisherAgency(uid);
+    const { v } = await loadPublishableVehicle(agencyId, (_b = request.data) === null || _b === void 0 ? void 0 : _b.vehicleId);
+    const account = await admin.firestore().doc(`mlAccounts/${agencyId}`).get();
+    if (((_c = account.data()) === null || _c === void 0 ? void 0 : _c.status) !== "connected")
+        throw new https_1.HttpsError("failed-precondition", "Mercado Libre no está conectado.");
+    const avail = await mlGet(agencyId, `/users/${account.data().mlUserId}/available_listing_types?category_id=${CARS_CATEGORY}`);
+    // El precio de cada tipo es informativo: si ML no lo da, se muestra sin precio.
+    let fees = new Map();
+    try {
+        const prices = await mlGet(agencyId, `/sites/MLA/listing_prices?category_id=${CARS_CATEGORY}&price=${encodeURIComponent(String(v.price))}`);
+        fees = new Map(prices.map((p) => { var _a, _b; return [p.listing_type_id, { amount: (_a = p.listing_fee_amount) !== null && _a !== void 0 ? _a : 0, currency: (_b = p.currency_id) !== null && _b !== void 0 ? _b : "ARS" }]; }));
+    }
+    catch (err) {
+        console.warn("mlListingOptions listing_prices", err);
+    }
+    return {
+        listingTypes: ((_d = avail.available) !== null && _d !== void 0 ? _d : []).map((t) => { var _a; return ({ id: t.id, name: t.name, fee: (_a = fees.get(t.id)) !== null && _a !== void 0 ? _a : null }); }),
+    };
+});
+exports.mlPublishVehicle = (0, https_1.onCall)({ region: "us-central1", cors: true, secrets: [mlClientSecret, mpTokenKey], timeoutSeconds: 120 }, async (request) => {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p;
+    const uid = (_a = request.auth) === null || _a === void 0 ? void 0 : _a.uid;
+    if (!uid)
+        throw new https_1.HttpsError("unauthenticated", "Tenés que iniciar sesión.");
+    const agencyId = await resolvePublisherAgency(uid);
+    const { ref, v } = await loadPublishableVehicle(agencyId, (_b = request.data) === null || _b === void 0 ? void 0 : _b.vehicleId);
+    const title = String((_d = (_c = request.data) === null || _c === void 0 ? void 0 : _c.title) !== null && _d !== void 0 ? _d : "").trim();
+    const trim = String((_f = (_e = request.data) === null || _e === void 0 ? void 0 : _e.trim) !== null && _f !== void 0 ? _f : "").trim();
+    const doors = Number((_g = request.data) === null || _g === void 0 ? void 0 : _g.doors);
+    const listingTypeId = String((_j = (_h = request.data) === null || _h === void 0 ? void 0 : _h.listingTypeId) !== null && _j !== void 0 ? _j : "");
+    const validateOnly = ((_k = request.data) === null || _k === void 0 ? void 0 : _k.validateOnly) === true;
+    const problems = [
+        title.length < 10 || title.length > 60 ? "El título tiene que tener entre 10 y 60 caracteres." : null,
+        !trim ? "Falta la versión." : null,
+        !(doors >= 2 && doors <= 5) ? "Falta la cantidad de puertas." : null,
+        !/^[a-z_]+$/.test(listingTypeId) ? "Elegí el tipo de publicación." : null,
+    ].filter((p) => !!p);
+    if (problems.length)
+        return { ok: false, errors: problems };
+    const payload = buildMlItem(v, { title, doors, trim, listingTypeId });
+    try {
+        if (validateOnly) {
+            await mlSend(agencyId, "POST", "/items/validate", payload);
+            return { ok: true };
+        }
+        const created = await mlSend(agencyId, "POST", "/items", payload);
+        await ref.update({
+            doors,
+            mercadoLibre: {
+                itemId: created.id,
+                permalink: (_l = created.permalink) !== null && _l !== void 0 ? _l : null,
+                status: (_m = created.status) !== null && _m !== void 0 ? _m : "active",
+                listingType: listingTypeId,
+                publishedFromMatchCars: true,
+                publishedAt: admin.firestore.FieldValue.serverTimestamp(),
+                publishedBy: uid,
+                imagesPending: false,
+            },
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        await admin.firestore().collection(`agencies/${agencyId}/activity`).add({
+            actorUid: uid,
+            actorName: "Mercado Libre",
+            entityType: "vehicle",
+            entityId: ref.id,
+            summary: `Publicó ${`${(_o = v.brand) !== null && _o !== void 0 ? _o : ""} ${(_p = v.model) !== null && _p !== void 0 ? _p : ""}`.trim()} en Mercado Libre (${created.id})`,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        return { ok: true, itemId: created.id, permalink: created.permalink };
+    }
+    catch (err) {
+        console.error("mlPublishVehicle", ref.id, err);
+        return { ok: false, errors: mlErrorMessages(err) };
+    }
+});
+// ─── mlPushVehicleChanges ───────────────────────────────────────────────────
+// MatchCars → ML: precio, pausa/republicación, venta o baja de un auto
+// vinculado a un aviso (importado o publicado desde acá). Los cambios que
+// vienen de ML (mlProcessNotification) se reconocen porque tocan
+// mercadoLibre.syncedAt, y no se devuelven a ML.
+const CLOSING_STATUSES = new Set(["sold", "deleted", "reserved", "blocked"]);
+function planMlPush(before, after) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k;
+    const ml = after.mercadoLibre;
+    if (!(ml === null || ml === void 0 ? void 0 : ml.itemId) || ml.status === "closed")
+        return null;
+    if (String((_d = (_c = (_b = (_a = ml.syncedAt) === null || _a === void 0 ? void 0 : _a.toMillis) === null || _b === void 0 ? void 0 : _b.call(_a)) !== null && _c !== void 0 ? _c : ml.syncedAt) !== null && _d !== void 0 ? _d : "") !== String((_k = (_h = (_g = (_f = (_e = before.mercadoLibre) === null || _e === void 0 ? void 0 : _e.syncedAt) === null || _f === void 0 ? void 0 : _f.toMillis) === null || _g === void 0 ? void 0 : _g.call(_f)) !== null && _h !== void 0 ? _h : (_j = before.mercadoLibre) === null || _j === void 0 ? void 0 : _j.syncedAt) !== null && _k !== void 0 ? _k : ""))
+        return null;
+    if (CLOSING_STATUSES.has(after.status) && !CLOSING_STATUSES.has(before.status))
+        return { status: "closed" };
+    const body = {};
+    // ML no deja cambiar la moneda de un aviso: solo se sincroniza el precio en la misma moneda.
+    if (after.price !== before.price && after.currency === before.currency && after.price > 0)
+        body.price = after.price;
+    if (after.status === "available" && before.status === "available" && after.published !== before.published) {
+        body.status = after.published ? "active" : "paused";
+    }
+    return Object.keys(body).length ? body : null;
+}
+exports.mlPushVehicleChanges = (0, firestore_1.onDocumentUpdated)({ document: "vehicles/{vehicleId}", region: "us-central1", secrets: [mlClientSecret, mpTokenKey] }, async (event) => {
+    var _a, _b;
+    const before = (_a = event.data) === null || _a === void 0 ? void 0 : _a.before.data();
+    const after = (_b = event.data) === null || _b === void 0 ? void 0 : _b.after.data();
+    if (!before || !after)
+        return;
+    const body = planMlPush(before, after);
+    if (!body)
+        return;
+    const itemId = after.mercadoLibre.itemId;
+    try {
+        await mlSend(after.userId, "PUT", `/items/${itemId}`, body);
+        if (body.status)
+            await event.data.after.ref.update({ "mercadoLibre.status": body.status });
+    }
+    catch (err) {
+        console.error("mlPushVehicleChanges", event.params.vehicleId, itemId, body, err);
+        await event.data.after.ref.update({ "mercadoLibre.pushError": mlErrorMessages(err).join(" · ").slice(0, 500) });
+    }
 });
 //# sourceMappingURL=mercadoLibre.js.map

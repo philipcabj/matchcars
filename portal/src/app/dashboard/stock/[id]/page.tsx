@@ -6,6 +6,7 @@
 
 import { cdnImage } from "@/lib/cloudinary";
 import { FlyerButton } from "@/components/FlyerButton";
+import { MercadoLibreCard } from "@/components/MercadoLibreCard";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAgencyMe } from "@/hooks/useAgencyMe";
 import { parseJsonResponse } from "@/lib/api-client";
@@ -322,6 +323,15 @@ export default function VehicleDetailPage() {
       )}
       {vehicle.video && (
         <video src={vehicle.video} controls className="h-56 w-full rounded-2xl bg-black object-contain" />
+      )}
+
+      {vehicle.status !== "deleted" && (
+        <MercadoLibreCard
+          vehicleId={id}
+          vehicle={vehicle}
+          agency={agency}
+          onPublished={(ml) => setVehicle((prev) => (prev ? { ...prev, mercadoLibre: ml } : prev))}
+        />
       )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

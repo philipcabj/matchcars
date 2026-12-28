@@ -81,6 +81,16 @@ export const GET = withApiErrors(async (request, ctx: RouteContext<"/api/agency/
     deletedAt: toIso(data.deletedAt),
     soldAt: toIso(data.soldAt),
     publicationCode: typeof data.publicationCode === "number" ? data.publicationCode : null,
+    doors: typeof data.doors === "number" ? data.doors : null,
+    mercadoLibre: data.mercadoLibre?.itemId
+      ? {
+          itemId: data.mercadoLibre.itemId,
+          status: data.mercadoLibre.status ?? null,
+          permalink: data.mercadoLibre.permalink ?? null,
+          listingType: data.mercadoLibre.listingType ?? null,
+          pushError: data.mercadoLibre.pushError ?? null,
+        }
+      : null,
     purchasePrice: typeof data.purchasePrice === "number" ? data.purchasePrice : null,
     expensesTotal: typeof data.expensesTotal === "number" ? data.expensesTotal : 0,
     priceHistory: (data.priceHistory ?? []).map((h: { price: number; currency: string; changedAt?: { toDate?: () => Date } }) => ({

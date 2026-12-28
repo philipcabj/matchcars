@@ -119,6 +119,9 @@ export interface VehicleDetail extends VehicleFormValues {
   soldAt: string | null;
   priceHistory: { price: number; currency: string; changedAt: string | null }[];
   publicationCode: number | null;
+  doors: number | null;
+  // Aviso de Mercado Libre vinculado (importado o publicado desde el portal).
+  mercadoLibre: { itemId: string; status: string | null; permalink: string | null; listingType: string | null; pushError: string | null } | null;
   purchasePrice: number | null;
   expensesTotal: number;
   sale: { confirmedByBuyer: boolean | null; confirmedAt: string | null; confirmedAutomatically: boolean } | null;
