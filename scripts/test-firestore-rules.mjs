@@ -1,5 +1,6 @@
-// Prueba firestore.rules (chats y leads) contra el emulador, con los mismos pasos que hace la app.
+// Prueba firestore.rules (chats, leads y roles) contra el emulador, con los mismos pasos que hace la app.
 // Uso: con el emulador de Firestore levantado con estas reglas,  node scripts/test-firestore-rules.mjs [host:puerto]
+// En Windows en español, el emulador necesita java -Duser.language=en -Duser.country=US (si no, se cuelga).
 import { initializeApp } from "firebase/app";
 import { addDoc, arrayUnion, collection, connectFirestoreEmulator, deleteDoc, doc, getDoc, getDocs, getFirestore, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, setLogLevel, updateDoc, where } from "firebase/firestore";
 
@@ -94,6 +95,37 @@ await no("intruso: modificar un lead", () => updateDoc(lead(intruso), { status: 
 await seed("leads/manual1", { sellerId: str("beto"), buyerId: { nullValue: null }, status: str("new") });
 await ok("lead cargado a mano en el portal: el vendedor lo ve y lo cambia", async () => { await getDoc(lead(beto, "manual1")); await updateDoc(lead(beto, "manual1"), { status: "lost" }); });
 await no("lead cargado a mano: intruso", () => getDoc(lead(intruso, "manual1")));
+
+// Usuarios: nadie se pone un rol a sí mismo; solo un admin lo cambia.
+const user = (db, id) => doc(db, "users", id);
+const jefe = as("jefe"), mod = as("mod"), nuevo = as("nuevo"), viejo = as("viejo"), trucho = as("trucho");
+const person = (role) => ({ email: str("x@x.com"), firstName: str("X"), lastName: str("Y"), plan: str("free"), ...(role && { role: str(role) }) });
+await seed("users/jefe", person("admin"));
+await seed("users/mod", person("moderator"));
+await seed("users/viejo", person());
+await no("crear la cuenta ya como admin", () => setDoc(user(trucho, "trucho"), { role: "admin" }));
+await no("crear la cuenta ya como moderador", () => setDoc(user(trucho, "trucho"), { role: "moderator" }));
+await no("crear la cuenta de otro", () => setDoc(user(trucho, "otro"), { role: "user" }));
+await ok("registrarse", () => setDoc(user(nuevo, "nuevo"), { id: "nuevo", firstName: "N", lastName: "V", email: "n@x.com", role: "user", plan: "free", acceptedTerms: false, createdAt: serverTimestamp() }));
+await ok("aceptar los términos y editar el perfil", async () => { await setDoc(user(nuevo, "nuevo"), { acceptedTerms: true }, { merge: true }); await updateDoc(user(nuevo, "nuevo"), { firstName: "Nue", city: "Rosario", phone: "1" }); });
+for (const role of ["admin", "moderator"]) await no(`ponerse ${role}`, () => updateDoc(user(nuevo, "nuevo"), { role }));
+await no("ponerse admin pisando el documento entero", () => setDoc(user(nuevo, "nuevo"), { role: "admin" }));
+await no("ponerse admin junto con otro cambio", () => updateDoc(user(nuevo, "nuevo"), { firstName: "N", role: "admin" }));
+await ok("cuenta vieja sin rol: editar el perfil", () => updateDoc(user(viejo, "viejo"), { city: "Salta" }));
+await no("cuenta vieja sin rol: ponerse admin", () => updateDoc(user(viejo, "viejo"), { role: "admin" }));
+await no("un moderador se asciende", () => updateDoc(user(mod, "mod"), { role: "admin" }));
+await no("un moderador asciende a otro", () => updateDoc(user(mod, "nuevo"), { role: "moderator" }));
+await ok("un moderador bloquea una cuenta", () => updateDoc(user(mod, "viejo"), { isBlocked: true }));
+await ok("un admin edita su perfil", () => updateDoc(user(jefe, "jefe"), { city: "CABA" }));
+await ok("un admin cambia rol y plan", async () => { await updateDoc(user(jefe, "nuevo"), { role: "moderator", plan: "pro_dealer" }); await updateDoc(user(jefe, "nuevo"), { role: "user" }); });
+await ok("una calificación ajena suma puntaje", () => updateDoc(user(ana, "nuevo"), { ratingSum: 5, ratingCount: 1 }));
+await no("cambiarle el rol a otro", () => updateDoc(user(ana, "nuevo"), { role: "admin" }));
+await ok("favoritos y bloqueados propios", async () => { for (const s of ["favorites", "blocked"]) { await setDoc(doc(nuevo, "users", "nuevo", s, "a"), { x: 1 }); await getDocs(collection(nuevo, "users", "nuevo", s)); await deleteDoc(doc(nuevo, "users", "nuevo", s, "a")); } });
+await no("ver los favoritos de otro", () => getDocs(collection(ana, "users", "nuevo", "favorites")));
+await ok("avisarle una oferta a otro", () => addDoc(collection(ana, "users", "nuevo", "offer_notifications"), { x: 1 }));
+await ok("un moderador deja un aviso del sistema", () => addDoc(collection(mod, "users", "nuevo", "system_notifications"), { x: 1 }));
+await ok("borrar la cuenta", () => deleteDoc(user(nuevo, "nuevo")));
+await no("volver a crearla como admin", () => setDoc(user(nuevo, "nuevo"), { role: "admin" }));
 
 console.log(failed ? `\n${failed} fallas` : "\nTodo bien");
 process.exit(failed ? 1 : 0);
