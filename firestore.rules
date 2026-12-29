@@ -11,7 +11,20 @@ service cloud.firestore {
       );
     }
     function isStaff() {
-      return hasRole(['admin', 'moderator']);
+      return hasRole(['admin', 'moderator']) && isActive();
+    }
+    // Con sesión y sin bloqueo de la administración (users/{uid}.isBlocked).
+    // A un admin el bloqueo no lo alcanza, para no quedarnos sin nadie que desbloquee.
+    function isActive() {
+      return request.auth != null && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isBlocked', false) != true ||
+        hasRole(['admin'])
+      );
+    }
+    // Nadie se desbloquea solo.
+    function blockUntouched() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isBlocked', 'blockedAt']) || isStaff();
     }
     // El rol da acceso a todo el panel: solo un admin lo cambia (ni el dueño
     // de la cuenta ni un moderador). Sin el campo, vale "user".
@@ -26,27 +39,36 @@ service cloud.firestore {
 
     // Reglas para usuarios (perfiles)
     match /users/{userId} {
+      // Lo único que toca otra persona: calificación y reportes.
+      // shortcut: el promedio lo calcula el teléfono de quien califica, así que
+      // solo se valida el rango; para que no se pueda inventar, calcularlo en el servidor.
+      function isReputationUpdate() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        let next = request.resource.data;
+        return changed.hasOnly(['flags', 'sellerRating', 'sellerReviewCount', 'ratingSum', 'ratingCount']) &&
+          (!changed.hasAny(['flags']) || next.flags == resource.data.get('flags', 0) + 1) &&
+          (!changed.hasAny(['sellerRating']) || next.sellerRating == null || (next.sellerRating >= 1 && next.sellerRating <= 5)) &&
+          (!changed.hasAny(['sellerReviewCount']) || (next.sellerReviewCount is int && next.sellerReviewCount >= 0)) &&
+          (!changed.hasAny(['ratingSum']) || next.ratingSum is number) &&
+          (!changed.hasAny(['ratingCount']) || next.ratingCount is number);
+      }
       allow read: if true;
       allow create: if isOwner(userId) && request.resource.data.get('role', 'user') == 'user';
-      allow delete: if isOwner(userId) || isStaff();
-      allow update: if roleUntouched() && (isOwner(userId) || isStaff() || (
-        request.auth != null &&
-        request.resource.data.email == resource.data.email &&
-        request.resource.data.role == resource.data.role &&
-        request.resource.data.firstName == resource.data.firstName &&
-        request.resource.data.lastName == resource.data.lastName &&
-        request.resource.data.plan == resource.data.plan
+      // Borrar el perfil y volver a crearlo limpiaría el bloqueo.
+      allow delete: if (isOwner(userId) && isActive()) || isStaff();
+      allow update: if roleUntouched() && blockUntouched() && (isOwner(userId) || isStaff() || (
+        isActive() && isReputationUpdate()
       ));
       
       match /price_alert_notifications/{notificationId} {
         allow read: if isOwner(userId);
-        allow create: if request.auth != null;
+        allow create: if isActive();
         allow update, delete: if isOwner(userId);
       }
 
       match /offer_notifications/{notificationId} {
         allow read: if isOwner(userId);
-        allow create: if request.auth != null;
+        allow create: if isActive();
         allow update: if isOwner(userId);
       }
 
@@ -74,11 +96,11 @@ service cloud.firestore {
       }
       allow read: if request.auth != null;
       // El vendedor crea el registro de venta (sellerId debe ser el usuario autenticado)
-      allow create: if request.auth != null && (
+      allow create: if isActive() && (
         request.resource.data.sellerId == request.auth.uid ||
         request.resource.data.buyerId == request.auth.uid
       );
-      allow update: if isSaleInvolved() || isStaff();
+      allow update: if (isSaleInvolved() && isActive()) || isStaff();
       allow delete: if isSaleInvolved() || isStaff();
     }
 
@@ -115,32 +137,46 @@ service cloud.firestore {
     // Reglas para vehículos
     match /vehicles/{vehicleId} {
       allow read: if true;
+      function changed() {
+        return request.resource.data.diff(resource.data).affectedKeys();
+      }
+      function owner() {
+        return get(/databases/$(database)/documents/users/$(resource.data.userId)).data;
+      }
+      // Suma 1 (o resta 1, si se permite) a un contador que cambió.
+      function step(field, steps) {
+        return !changed().hasAny([field]) || (request.resource.data[field] - resource.data.get(field, 0)) in steps;
+      }
+      // Lo único que toca quien no es dueño: contar su visita, su oferta y su
+      // propio me gusta, vencer un destacado de más de 7 días y copiar al auto
+      // los datos del vendedor tal cual están en su perfil.
+      function isCounterUpdate() {
+        return changed().hasOnly(['views', 'offerCount', 'likesCount', 'likedBy', 'isFeatured', 'sellerRating', 'sellerReviewCount', 'sellerTrustLevel', 'userPlan']) &&
+          step('views', [1]) && step('offerCount', [1]) && step('likesCount', [1, -1]) &&
+          (!changed().hasAny(['likedBy']) || (
+            request.resource.data.likedBy.toSet().difference(resource.data.get('likedBy', []).toSet()).hasOnly([request.auth.uid]) &&
+            resource.data.get('likedBy', []).toSet().difference(request.resource.data.likedBy.toSet()).hasOnly([request.auth.uid])
+          )) &&
+          (!changed().hasAny(['isFeatured']) || (
+            request.resource.data.isFeatured == false &&
+            request.time > resource.data.featuredAt + duration.value(7, 'd')
+          )) &&
+          (!changed().hasAny(['sellerRating']) || request.resource.data.sellerRating == owner().get('sellerRating', null)) &&
+          (!changed().hasAny(['sellerReviewCount']) || request.resource.data.sellerReviewCount == owner().get('sellerReviewCount', 0)) &&
+          (!changed().hasAny(['sellerTrustLevel']) || request.resource.data.sellerTrustLevel == owner().get('trustLevel', 'new')) &&
+          (!changed().hasAny(['userPlan']) || request.resource.data.userPlan == owner().get('plan', 'free'));
+      }
       // El userId del documento debe coincidir con el usuario autenticado.
       // El límite de publicaciones por plan se valida via Cloud Function (enforceVehicleLimit).
       // riskFlags/riskScore se calculan y envían desde el cliente al momento de publicar.
-      allow create: if request.auth != null
+      allow create: if isActive()
         && request.resource.data.userId == request.auth.uid;
-      allow update: if request.auth != null && (
+      allow update: if isActive() && (
         isStaff() ||
         // Owner by userId or uid field
         request.auth.uid == resource.data.userId ||
         request.auth.uid == resource.data.uid ||
-        // Mark as sold: verified via offer document (sellerId == auth, vehicleId matches, status accepted)
-        (
-          request.resource.data.status == "sold" &&
-          request.resource.data.userId == resource.data.userId &&
-          request.resource.data.soldViaOfferId is string &&
-          get(/databases/$(database)/documents/offers/$(request.resource.data.soldViaOfferId)).data.sellerId == request.auth.uid &&
-          get(/databases/$(database)/documents/offers/$(request.resource.data.soldViaOfferId)).data.vehicleId == vehicleId &&
-          get(/databases/$(database)/documents/offers/$(request.resource.data.soldViaOfferId)).data.status == "accepted"
-        ) ||
-        // Non-owner update without changing key fields (e.g., view count increments)
-        (
-          request.resource.data.userId == resource.data.userId &&
-          request.resource.data.status == resource.data.status &&
-          request.resource.data.price == resource.data.price &&
-          request.resource.data.currency == resource.data.currency
-        ) ||
+        isCounterUpdate() ||
         // Comprador confirma/deniega recepción tras "marcar como vendido"
         // (chat/[uid].tsx handleConfirmReceived/handleDenyReceived): el auto
         // queda "reserved" hasta que el comprador lo cierra a "sold" o lo
@@ -149,10 +185,8 @@ service cloud.firestore {
         // no puede tocar dueño/precio/moneda ni salir de ese único paso.
         (
           resource.data.status == "reserved" &&
-          request.resource.data.userId == resource.data.userId &&
-          request.resource.data.price == resource.data.price &&
-          request.resource.data.currency == resource.data.currency &&
-          (request.resource.data.status == "sold" || request.resource.data.status == "available") &&
+          ((request.resource.data.status == "sold" && changed().hasOnly(['status'])) ||
+           (request.resource.data.status == "available" && changed().hasOnly(['status', 'published']))) &&
           get(/databases/$(database)/documents/sales/$(vehicleId)).data.buyerId == request.auth.uid
         )
       );
@@ -238,11 +272,11 @@ service cloud.firestore {
       }
       allow get: if isMember();
       allow list: if request.auth != null && request.auth.uid in resource.data.members;
-      allow create: if uidInId(convId)
+      allow create: if uidInId(convId) && isActive()
         && request.auth.uid in request.resource.data.members
         && request.resource.data.members.hasOnly(convId.split('_'));
       // No se puede sumar a un tercero a la charla.
-      allow update: if isMember()
+      allow update: if isMember() && isActive()
         && request.auth.uid in request.resource.data.members
         && request.resource.data.members.hasOnly(convId.split('_').concat(resource.data.get('members', [])));
 
@@ -254,13 +288,13 @@ service cloud.firestore {
           );
         }
         allow read: if isParentMember();
-        allow create: if isParentMember() && request.resource.data.senderId == request.auth.uid;
+        allow create: if isParentMember() && isActive() && request.resource.data.senderId == request.auth.uid;
       }
     }
 
     // Reglas para correos (Trigger Email Extension)
     match /mail/{mailId} {
-      allow create: if request.auth != null;
+      allow create: if isActive();
       allow read, update, delete: if isStaff() || (request.auth != null && resource.data.toUids[0] == request.auth.uid);
     }
 
@@ -272,9 +306,9 @@ service cloud.firestore {
       }
       allow get: if uidInId(leadId) || isLeadParty(resource.data);
       allow list: if isLeadParty(resource.data);
-      allow create: if isLeadParty(request.resource.data)
+      allow create: if isLeadParty(request.resource.data) && isActive()
         && leadId == request.resource.data.sellerId + '_' + request.resource.data.buyerId + '_' + request.resource.data.vehicleId;
-      allow update: if isLeadParty(resource.data)
+      allow update: if isLeadParty(resource.data) && isActive()
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['sellerId', 'buyerId', 'vehicleId']);
     }
 
@@ -291,16 +325,16 @@ service cloud.firestore {
         resource.data.sellerId == request.auth.uid ||
         isStaff()
       );
-      allow create: if request.auth != null
+      allow create: if isActive()
         && request.resource.data.buyerId == request.auth.uid;
-      allow update: if isOfferParty() || isStaff();
+      allow update: if (isOfferParty() && isActive()) || isStaff();
       allow delete: if isStaff();
     }
 
     // Reglas para reseñas de vendedores
     match /reviews/{reviewId} {
       allow read: if true;
-      allow create: if request.auth != null
+      allow create: if isActive()
         && request.resource.data.reviewerId == request.auth.uid
         && request.resource.data.reviewerId != request.resource.data.sellerId;
       allow update, delete: if isStaff();
@@ -320,7 +354,7 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/agencies/$(agencyId)/members/$(request.auth.uid)).data.role;
     }
     function canManageAgency(agencyId) {
-      return request.auth != null && (
+      return isActive() && (
         request.auth.uid == agencyId ||
         isStaff() ||
         (isAgencyMember(agencyId) && agencyMemberRole(agencyId) in ['owner', 'manager'])
