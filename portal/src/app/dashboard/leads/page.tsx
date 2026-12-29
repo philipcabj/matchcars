@@ -6,7 +6,7 @@ import { AssigneeSelect } from "@/components/AssigneeSelect";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAgencyMe } from "@/hooks/useAgencyMe";
 import { parseJsonResponse } from "@/lib/api-client";
-import { LEAD_STATUS_LABELS, MANUAL_CONTACT_SOURCE_LABELS, LeadListItem, LeadStats, LeadStatus } from "@/lib/leads";
+import { LEAD_STATUS_LABELS, MANUAL_CONTACT_SOURCE_LABELS, ML_CHANNEL_LABELS, LeadListItem, LeadStats, LeadStatus } from "@/lib/leads";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
@@ -41,6 +41,15 @@ function TrendBadge({ current, previous }: { current: number; previous: number }
   );
 }
 
+// "2 h sin responder" — en ML responder rápido suma, por eso se muestra la espera.
+function waitingShort(iso: string | null | undefined) {
+  if (!iso) return "sin responder";
+  const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+  if (mins < 60) return `${mins} min sin responder`;
+  const hours = Math.floor(mins / 60);
+  return hours < 24 ? `${hours} h sin responder` : `${Math.floor(hours / 24)} d sin responder`;
+}
+
 function fmtDate(iso: string | null | undefined) {
   if (!iso) return "";
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -61,6 +70,7 @@ export default function LeadsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [mlOnly, setMlOnly] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -109,8 +119,9 @@ export default function LeadsPage() {
   // No leídos primero (sin importar el filtro de estado activo) — antes se
   // ordenaba solo por lastMessageAt, así que un lead nuevo con mensaje sin
   // leer podía quedar tapado por leads viejos con actividad reciente propia.
+  const hasMl = leads.some((l) => l.mercadoLibre);
   const filtered = (statusFilter === "all" ? leads : leads.filter((l) => l.status === statusFilter))
-    .slice()
+    .filter((l) => !mlOnly || l.mercadoLibre)
     .sort((a, b) => {
       const unreadDiff = ((b.unreadCount ?? 0) > 0 ? 1 : 0) - ((a.unreadCount ?? 0) > 0 ? 1 : 0);
       if (unreadDiff !== 0) return unreadDiff;
@@ -122,7 +133,9 @@ export default function LeadsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold">Leads</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Consultas de compradores por tus publicaciones.</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Consultas de compradores por tus publicaciones{hasMl ? ", en la app, la web y Mercado Libre" : ""}.
+          </p>
         </div>
         {!showAddForm && (
           <button
@@ -145,7 +158,7 @@ export default function LeadsPage() {
       )}
 
       {stats.total > 0 && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className={`grid grid-cols-2 gap-3 ${stats.mlPendingCount > 0 ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
           <div className="rounded-xl border border-border bg-card p-3">
             <p className="text-xl font-extrabold">{stats.total}</p>
             <p className="text-xs text-muted-foreground">Total</p>
@@ -157,6 +170,15 @@ export default function LeadsPage() {
             <p className="text-xl font-extrabold text-blue-600">{stats.newCount}</p>
             <p className="text-xs text-blue-600">Nuevos</p>
           </div>
+          {stats.mlPendingCount > 0 && (
+            <button
+              onClick={() => setMlOnly(true)}
+              className="rounded-xl border border-yellow-400/70 bg-yellow-400/10 p-3 text-left"
+            >
+              <p className="text-xl font-extrabold text-[#2d3277] dark:text-yellow-300">{stats.mlPendingCount}</p>
+              <p className="text-xs text-[#2d3277] dark:text-yellow-300">Preguntas de ML sin responder</p>
+            </button>
+          )}
           <div className="rounded-xl bg-cyan-500/10 p-3">
             <p className="text-xl font-extrabold text-cyan-600">{stats.negotiationCount}</p>
             <p className="text-xs text-cyan-600">Negociando</p>
@@ -201,6 +223,16 @@ export default function LeadsPage() {
             {s === "all" ? "Todos" : LEAD_STATUS_LABELS[s]}
           </button>
         ))}
+        {hasMl && (
+          <button
+            onClick={() => setMlOnly((v) => !v)}
+            className={`ml-2 rounded-full border px-3 py-1 text-xs font-semibold ${
+              mlOnly ? "border-yellow-400 bg-[#ffe600] text-[#2d3277]" : "border-border bg-card text-muted-foreground"
+            }`}
+          >
+            Solo Mercado Libre
+          </button>
+        )}
       </div>
 
       {filtered.length === 0 ? (
@@ -216,6 +248,8 @@ export default function LeadsPage() {
             const buyer = lead.buyerSnapshot;
             const manual = lead.manualContact;
             const isWeb = lead.source === "web";
+            const ml = lead.mercadoLibre ?? null;
+            const mlPending = ml?.pendingCount ?? 0;
             const title = veh?.brand || veh?.model ? `${veh?.brand ?? ""} ${veh?.model ?? ""} ${veh?.year ?? ""}`.trim() : "Consulta general";
             const buyerName = manual?.name || (buyer?.firstName || buyer?.lastName ? `${buyer?.firstName ?? ""} ${buyer?.lastName ?? ""}`.trim() : "Comprador");
             const contactLine = manual ? [manual.phone, manual.email, manual.instagramHandle].filter(Boolean).join(" · ") : "";
@@ -233,7 +267,9 @@ export default function LeadsPage() {
                 key={lead.id}
                 onClick={() => router.push(`/dashboard/leads/${lead.id}`)}
                 className={`flex cursor-pointer flex-col gap-2 rounded-xl border p-3 transition hover:border-accent sm:flex-row sm:items-center ${
-                  isUnread
+                  ml
+                    ? "border-yellow-400/60 bg-yellow-400/5"
+                    : isUnread
                     ? "border-accent/50 bg-accent/5"
                     : isWeb
                       ? "border-blue-500/30 bg-blue-500/5"
@@ -260,15 +296,26 @@ export default function LeadsPage() {
                   <div className="flex items-center justify-between gap-2">
                     <p className={`truncate text-sm ${isUnread ? "font-bold" : "font-semibold"}`}>{title}</p>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {isWeb ? (
+                      {ml ? (
+                        <span className="rounded-full bg-[#ffe600] px-1.5 py-0.5 text-[10px] font-semibold text-[#2d3277]">
+                          ML · {ml.kind === "question" ? "Pregunta" : ML_CHANNEL_LABELS[ml.lastChannel ?? ""] ?? "Contacto"}
+                        </span>
+                      ) : isWeb ? (
                         <span className="rounded-full bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600">🌐 Web</span>
                       ) : manual ? (
                         <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600">Manual</span>
                       ) : (
                         <span className="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">App</span>
                       )}
-                      {isUnread && (
-                        <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold text-accent-foreground">Nuevo</span>
+                      {mlPending > 0 ? (
+                        <span className="rounded-full bg-error/15 px-1.5 py-0.5 text-[10px] font-bold text-error">
+                          {mlPending > 1 ? `${mlPending} · ` : ""}
+                          {waitingShort(ml?.oldestPendingAt)}
+                        </span>
+                      ) : (
+                        isUnread && (
+                          <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold text-accent-foreground">Nuevo</span>
+                        )
                       )}
                       {isStale && (
                         <span
@@ -283,7 +330,7 @@ export default function LeadsPage() {
                   </div>
                   <p className="truncate text-xs text-muted-foreground">
                     {buyerName}
-                    {!isWeb && manual?.contactSource && MANUAL_CONTACT_SOURCE_LABELS[manual.contactSource] && (
+                    {!isWeb && !ml && manual?.contactSource && MANUAL_CONTACT_SOURCE_LABELS[manual.contactSource] && (
                       <span className="ml-1.5 rounded-full bg-muted/20 px-1.5 py-0.5 text-[10px] font-semibold">
                         {MANUAL_CONTACT_SOURCE_LABELS[manual.contactSource]}
                       </span>

@@ -24,13 +24,14 @@ export const LEAD_STAGE_BAR_COLOR: Record<LeadStatus, string> = {
   lost: "bg-error",
 };
 
-export type ManualContactSource = "whatsapp" | "instagram" | "phone" | "in_person" | "other";
+export type ManualContactSource = "whatsapp" | "instagram" | "phone" | "in_person" | "mercadolibre" | "other";
 
 export const MANUAL_CONTACT_SOURCE_LABELS: Record<ManualContactSource, string> = {
   whatsapp: "WhatsApp",
   instagram: "Instagram",
   phone: "Teléfono",
   in_person: "Presencial",
+  mercadolibre: "Mercado Libre",
   other: "Otro",
 };
 
@@ -47,6 +48,36 @@ export interface ManualContact {
 // (marketplace/src/lib/leads-server.ts). El resto son los de la app.
 export type LeadOrigin = "web" | string;
 
+// Leads que entran desde Mercado Libre (functions/src/mercadoLibre.ts, Fase 5):
+// "question" = preguntas del aviso (se responden desde el portal);
+// "contact" = tocó WhatsApp/Llamar/Visita en el aviso (datos en manualContact).
+export interface LeadMercadoLibre {
+  kind: "question" | "contact";
+  itemId: string;
+  permalink?: string | null;
+  buyerNickname?: string | null;
+  pendingCount?: number;
+  oldestPendingAt?: string | null;
+  lastChannel?: string | null;
+}
+
+export const ML_CHANNEL_LABELS: Record<string, string> = {
+  whatsapp: "WhatsApp",
+  call: "Llamada",
+  visit_request: "Pedido de visita",
+  contact_request: "Contacto",
+  reservation: "Reserva",
+};
+
+export interface MlQuestionItem {
+  id: string;
+  text: string;
+  status: string; // UNANSWERED | ANSWERED | CLOSED_UNANSWERED | UNDER_REVIEW | BANNED | DELETED
+  createdAt: string | null;
+  answerText: string | null;
+  answeredAt: string | null;
+}
+
 export interface LeadListItem {
   id: string;
   status: LeadStatus;
@@ -57,6 +88,7 @@ export interface LeadListItem {
   manualContact?: ManualContact;
   source?: LeadOrigin;
   webLead?: { message?: string; origin?: string } | null;
+  mercadoLibre?: LeadMercadoLibre | null;
   lastMessage?: string;
   lastMessageAt?: string | null;
   unreadCount?: number;
@@ -98,6 +130,7 @@ export interface LeadDetail {
   manualContact?: ManualContact;
   source?: LeadOrigin;
   webLead?: { message?: string; origin?: string } | null;
+  mercadoLibre?: LeadMercadoLibre | null;
   lastMessage?: string | null;
   lastMessageAt?: string | null;
   dealPrice?: number | null;
@@ -151,6 +184,7 @@ export interface LeadStats {
   leadsLastMonth: number;
   salesThisMonth: number;
   salesLastMonth: number;
+  mlPendingCount: number; // preguntas de Mercado Libre sin responder
 }
 
 export interface SalesByMonth {

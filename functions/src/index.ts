@@ -38,7 +38,7 @@ export { mpOAuthStart, mpOAuthCallback, mpDisconnect, mpRefreshTokens } from "./
 export { createSenaPayment, cancelSenaPayment, mpWebhook, refundSenaPayment } from "./senaPayments";
 
 // Mercado Libre — Fase 1: conexión de la cuenta de la agencia y lectura de sus publicaciones (functions/src/mercadoLibre.ts).
-export { mlOAuthStart, mlOAuthCallback, mlDisconnect, mlKeepAlive, mlListItems, mlWebhook, mlCopyVehicleImages, mlProcessNotification, mlListingOptions, mlPublishVehicle, mlPushVehicleChanges } from "./mercadoLibre";
+export { mlOAuthStart, mlOAuthCallback, mlDisconnect, mlKeepAlive, mlListItems, mlWebhook, mlCopyVehicleImages, mlProcessNotification, mlListingOptions, mlPublishVehicle, mlPushVehicleChanges, mlAnswerQuestion } from "./mercadoLibre";
 
 // Fondo de concesionaria (Cloudinary) — ver showroom.ts.
 export { showroomBackground } from "./showroom";

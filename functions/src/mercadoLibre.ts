@@ -761,10 +761,21 @@ export const mlProcessNotification = onDocumentCreated(
     const finish = (result: string, extra: Record<string, unknown> = {}) =>
       ref.update({ processed: true, result, processedAt: admin.firestore.FieldValue.serverTimestamp(), ...extra });
 
-    // Preguntas y mensajes: Fase 5 (por ahora quedan guardados sin procesar).
+    const sellerUid: string | null = n.sellerUid ?? null;
+    if (n.topic === "questions" || n.topic === "vis_leads") {
+      if (!sellerUid) return finish("no_seller");
+      try {
+        const out = n.topic === "questions"
+          ? await syncMlQuestion(sellerUid, String(n.resource ?? ""))
+          : await syncMlVisLead(sellerUid, String(n.resource ?? ""));
+        return finish(out.result, out.extra ?? {});
+      } catch (err) {
+        console.error("mlProcessNotification", n.topic, n.resource, err);
+        return finish("error", { error: String(err instanceof Error ? err.message : err).slice(0, 500) });
+      }
+    }
     if (!ITEM_TOPICS.has(n.topic)) return finish("ignored_topic");
     const itemId = /MLA\d+/.exec(String(n.resource ?? ""))?.[0];
-    const sellerUid: string | null = n.sellerUid ?? null;
     if (!itemId || !sellerUid) return finish("no_item_or_seller");
 
     const matches = await db.collection("vehicles").where("mercadoLibre.itemId", "==", itemId).get();
@@ -1013,5 +1024,330 @@ export const mlPushVehicleChanges = onDocumentUpdated(
       console.error("mlPushVehicleChanges", event.params.vehicleId, itemId, body, err);
       await event.data!.after.ref.update({ "mercadoLibre.pushError": mlErrorMessages(err).join(" · ").slice(0, 500) });
     }
+  }
+);
+
+// ─── Fase 5: preguntas y contactos de ML → Leads del portal ─────────────────
+// Todo lo que entra desde ML termina en la colección `leads` (source
+// "mercadolibre"), así la agencia lo asigna, avanza y cierra como cualquier lead.
+//   - Preguntas (tema "questions"): un lead por comprador y aviso; cada pregunta
+//     en leads/{id}/mlQuestions/{questionId}. Se responden con mlAnswerQuestion.
+//   - Contactos (tema "vis_leads": WhatsApp, llamada, visita…): un lead con
+//     manualContact (nombre/teléfono/mail que pasa ML). Las preguntas que llegan
+//     también por vis_leads se ignoran ahí: ya entran por "questions".
+// Solo autos (MLA1744): un aviso de otra categoría no crea leads.
+
+interface MlQuestion {
+  id: number;
+  item_id: string;
+  status: string; // UNANSWERED | ANSWERED | CLOSED_UNANSWERED | UNDER_REVIEW | BANNED | DELETED
+  text: string;
+  date_created: string;
+  from?: { id?: number };
+  answer?: { text?: string; date_created?: string } | null;
+}
+
+const UNANSWERED = "UNANSWERED";
+const ML_LEAD_COLOR = "#ca8a04";
+
+const VIS_CHANNEL_LABELS: Record<string, string> = {
+  whatsapp: "Contactar por WhatsApp",
+  call: "Llamar",
+  visit_request: "Pedir una visita",
+  contact_request: "Contactar",
+  reservation: "Reservar",
+};
+
+function hashKey(s: string): string {
+  return crypto.createHash("sha1").update(s).digest("hex").slice(0, 16);
+}
+
+function mlDate(s: string | undefined | null): admin.firestore.Timestamp | null {
+  const d = s ? new Date(s) : null;
+  return d && !isNaN(d.getTime()) ? admin.firestore.Timestamp.fromDate(d) : null;
+}
+
+// Auto de MatchCars vinculado al aviso; si no se importó, datos mínimos del aviso.
+// null = el aviso no es de autos.
+async function mlLeadVehicle(sellerUid: string, itemId: string) {
+  const matches = await admin.firestore().collection("vehicles").where("mercadoLibre.itemId", "==", itemId).get();
+  const doc = matches.docs.find((d) => d.data().userId === sellerUid && d.data().status !== "deleted");
+  if (doc) {
+    const v = doc.data();
+    return {
+      vehicleId: doc.id as string | null,
+      permalink: (v.mercadoLibre?.permalink ?? null) as string | null,
+      snapshot: {
+        brand: v.brand ?? null,
+        model: v.model ?? null,
+        year: v.year ?? null,
+        price: v.price ?? null,
+        currency: v.currency ?? null,
+        coverUrl: v.images?.cover ?? null,
+      },
+    };
+  }
+  const item = await mlGet<MlItem>(sellerUid, `/items/${itemId}`);
+  if (item.category_id !== CARS_CATEGORY) return null;
+  return {
+    vehicleId: null,
+    permalink: item.permalink ?? null,
+    snapshot: { brand: null, model: item.title, year: null, price: item.price, currency: item.currency_id === "USD" ? "USD" : "ARS", coverUrl: null },
+  };
+}
+
+function initials(name: string): string {
+  return name.replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase() || "ML";
+}
+
+export interface MlQuestionRow {
+  text: string;
+  status: string;
+  createdAtMs: number;
+  answerText?: string | null;
+  answeredAtMs?: number | null;
+}
+
+// Campos del lead que salen de sus preguntas (pura, para poder probarla).
+export function summarizeMlQuestions(rows: MlQuestionRow[]) {
+  const sorted = rows.slice().sort((a, b) => a.createdAtMs - b.createdAtMs);
+  const pending = sorted.filter((r) => r.status === UNANSWERED);
+  const events: { text: string; at: number }[] = [];
+  for (const r of sorted) {
+    events.push({ text: r.text, at: r.createdAtMs });
+    if (r.answerText) events.push({ text: r.answerText, at: r.answeredAtMs ?? r.createdAtMs });
+  }
+  const last = events.reduce<{ text: string; at: number } | null>((acc, e) => (!acc || e.at >= acc.at ? e : acc), null);
+  return {
+    pendingCount: pending.length,
+    oldestPendingAtMs: pending.length ? pending[0].createdAtMs : null,
+    lastMessage: last?.text ?? null,
+    lastMessageAtMs: last?.at ?? null,
+    messageCount: events.length,
+    anyAnswered: sorted.some((r) => !!r.answerText),
+  };
+}
+
+async function refreshMlQuestionLead(leadRef: admin.firestore.DocumentReference) {
+  const [leadSnap, qs] = await Promise.all([leadRef.get(), leadRef.collection("mlQuestions").get()]);
+  const lead = leadSnap.data();
+  if (!lead) return;
+  const s = summarizeMlQuestions(
+    qs.docs.map((d) => {
+      const q = d.data();
+      return {
+        text: q.text ?? "",
+        status: q.status ?? "",
+        createdAtMs: q.createdAt?.toMillis?.() ?? 0,
+        answerText: q.answerText ?? null,
+        answeredAtMs: q.answeredAt?.toMillis?.() ?? null,
+      };
+    })
+  );
+  const updates: Record<string, unknown> = {
+    unreadCount: s.pendingCount,
+    messageCount: s.messageCount,
+    lastMessage: s.lastMessage,
+    "mercadoLibre.pendingCount": s.pendingCount,
+    "mercadoLibre.oldestPendingAt": s.oldestPendingAtMs ? admin.firestore.Timestamp.fromMillis(s.oldestPendingAtMs) : null,
+  };
+  if (s.lastMessageAtMs) updates.lastMessageAt = admin.firestore.Timestamp.fromMillis(s.lastMessageAtMs);
+  // Respondida (desde el portal o desde ML): igual que responder un chat en la app.
+  if (lead.status === "new" && s.anyAnswered) {
+    updates.status = "contacted";
+    if (!lead.contactedAt) updates.contactedAt = admin.firestore.FieldValue.serverTimestamp();
+  }
+  await leadRef.update(updates);
+}
+
+async function syncMlQuestion(sellerUid: string, resource: string): Promise<{ result: string; extra?: Record<string, unknown> }> {
+  const qid = /(\d+)\s*$/.exec(resource)?.[1];
+  if (!qid) return { result: "bad_resource" };
+  let q: MlQuestion;
+  try {
+    q = await mlGet<MlQuestion>(sellerUid, `/questions/${qid}?api_version=4`);
+  } catch (err) {
+    if (err instanceof MlHttpError && err.status === 404) return { result: "question_not_found" };
+    throw err;
+  }
+  if (!q.item_id) return { result: "no_item" };
+  const buyerMlId = String(q.from?.id ?? "anon");
+  const leadRef = admin.firestore().doc(`leads/ml_${sellerUid}_${q.item_id}_${hashKey(buyerMlId)}`);
+
+  if (!(await leadRef.get()).exists) {
+    const ctx = await mlLeadVehicle(sellerUid, q.item_id);
+    if (!ctx) return { result: "not_a_car" };
+    let nickname = "Comprador de ML";
+    if (q.from?.id) {
+      nickname = await fetch(`${ML_API}/users/${q.from.id}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((u: { nickname?: string } | null) => u?.nickname || nickname)
+        .catch(() => nickname);
+    }
+    try {
+      await leadRef.create({
+        sellerId: sellerUid,
+        buyerId: "",
+        vehicleId: ctx.vehicleId,
+        conversationId: "",
+        status: "new",
+        source: "mercadolibre",
+        assignedTo: null,
+        vehicleSnapshot: ctx.snapshot,
+        buyerSnapshot: { firstName: nickname, initials: initials(nickname), avatarColor: ML_LEAD_COLOR },
+        mercadoLibre: { kind: "question", itemId: q.item_id, permalink: ctx.permalink, buyerMlId, buyerNickname: nickname, pendingCount: 0 },
+        unreadCount: 0,
+        messageCount: 0,
+        createdAt: mlDate(q.date_created) ?? admin.firestore.FieldValue.serverTimestamp(),
+        lastMessageAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    } catch (err) {
+      // Dos avisos del mismo comprador a la vez: el otro ya lo creó.
+      if ((err as { code?: number }).code !== 6) throw err;
+    }
+  }
+
+  await leadRef.collection("mlQuestions").doc(qid).set(
+    {
+      text: q.text ?? "",
+      status: q.status ?? "",
+      createdAt: mlDate(q.date_created),
+      answerText: q.answer?.text ?? null,
+      answeredAt: mlDate(q.answer?.date_created),
+    },
+    { merge: true }
+  );
+  await refreshMlQuestionLead(leadRef);
+  return { result: "question_synced", extra: { leadId: leadRef.id } };
+}
+
+// La forma exacta de /vis/leads no está bien documentada: se lee a la defensiva.
+export function parseVisLead(d: any) {
+  const buyer = d?.buyer ?? d?.user ?? d?.contact ?? d?.client ?? {};
+  const name =
+    [buyer.first_name, buyer.last_name].filter(Boolean).join(" ").trim() || buyer.name || buyer.full_name || buyer.nickname || "";
+  const p = buyer.phone ?? buyer.phone_number ?? d?.phone;
+  const phone =
+    typeof p === "string" ? p : p ? [p.country_code, p.area_code, p.number].filter(Boolean).join(" ") : "";
+  return {
+    channel: String(d?.channel ?? d?.type ?? d?.lead_type ?? "").toLowerCase(),
+    itemId: String(d?.item_id ?? d?.item?.id ?? ""),
+    buyerKey: String(buyer.id ?? d?.buyer_id ?? (phone.replace(/\D/g, "") || buyer.email || "")),
+    name: String(name).trim(),
+    phone: String(phone).trim(),
+    email: String(buyer.email ?? d?.email ?? "").trim(),
+  };
+}
+
+async function syncMlVisLead(sellerUid: string, resource: string): Promise<{ result: string; extra?: Record<string, unknown> }> {
+  const visId = resource.split("/").filter(Boolean).pop() ?? "";
+  if (!/^[\w-]+$/.test(visId)) return { result: "bad_resource" };
+  let raw: unknown;
+  try {
+    raw = await mlGet(sellerUid, `/vis/leads/${visId}`);
+  } catch (err) {
+    // contact_request y reservation van por otro recurso.
+    if (!(err instanceof MlHttpError) || err.status >= 500) throw err;
+    raw = await mlGet(sellerUid, `/leads/${visId}/details`);
+  }
+  // shortcut: guarda la respuesta cruda para confirmar el formato con el primer caso real; sacarlo cuando esté confirmado.
+  const debug = { raw: JSON.stringify(raw).slice(0, 3000) };
+  const lead = parseVisLead(raw);
+  if (lead.channel === "question") return { result: "question_via_questions_topic" };
+  if (!/^MLA\d+$/.test(lead.itemId)) return { result: "no_item", extra: debug };
+
+  const label = VIS_CHANNEL_LABELS[lead.channel] ?? "Contactar";
+  const text = `Tocó "${label}" en tu aviso de Mercado Libre`;
+  const leadRef = admin.firestore().doc(`leads/ml_${sellerUid}_${lead.itemId}_c${hashKey(lead.buyerKey || visId)}`);
+  const db = admin.firestore();
+  const now = admin.firestore.FieldValue.serverTimestamp();
+
+  if ((await leadRef.get()).exists) {
+    const result = await db.runTransaction(async (tx) => {
+      const cur = (await tx.get(leadRef)).data()!;
+      if ((cur.mercadoLibre?.visLeadIds ?? []).includes(visId)) return "duplicate";
+      tx.update(leadRef, {
+        lastMessage: text,
+        lastMessageAt: now,
+        unreadCount: admin.firestore.FieldValue.increment(1),
+        "mercadoLibre.lastChannel": lead.channel,
+        "mercadoLibre.visLeadIds": admin.firestore.FieldValue.arrayUnion(visId),
+      });
+      return "contact_repeated";
+    });
+    return { result, extra: { leadId: leadRef.id, ...debug } };
+  }
+
+  const ctx = await mlLeadVehicle(sellerUid, lead.itemId);
+  if (!ctx) return { result: "not_a_car", extra: debug };
+  const name = lead.name || "Comprador de ML";
+  await leadRef.set({
+    sellerId: sellerUid,
+    buyerId: "",
+    vehicleId: ctx.vehicleId,
+    conversationId: "",
+    status: "new",
+    source: "mercadolibre",
+    assignedTo: null,
+    vehicleSnapshot: ctx.snapshot,
+    buyerSnapshot: { firstName: name, initials: initials(name), avatarColor: ML_LEAD_COLOR },
+    manualContact: { name, phone: lead.phone || null, email: lead.email || null, instagramHandle: null, notes: null, contactSource: "mercadolibre" },
+    mercadoLibre: { kind: "contact", itemId: lead.itemId, permalink: ctx.permalink, lastChannel: lead.channel, visLeadIds: [visId] },
+    lastMessage: text,
+    unreadCount: 1,
+    messageCount: 0,
+    createdAt: now,
+    lastMessageAt: now,
+  });
+  return { result: "contact_created", extra: { leadId: leadRef.id, ...debug } };
+}
+
+// Responder una pregunta de ML desde la ficha del lead en el portal. Mismo
+// alcance que ver los leads: cualquier miembro con la sección Leads.
+export const mlAnswerQuestion = onCall(
+  { region: "us-central1", cors: true, secrets: [mlClientSecret, mpTokenKey] },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "Tenés que iniciar sesión.");
+    const { leadId, questionId } = request.data ?? {};
+    const text = typeof request.data?.text === "string" ? request.data.text.trim() : "";
+    if (typeof leadId !== "string" || !/^[\w-]+$/.test(leadId) || !/^\d+$/.test(String(questionId ?? ""))) {
+      throw new HttpsError("invalid-argument", "Faltan datos de la pregunta.");
+    }
+    if (!text) throw new HttpsError("invalid-argument", "La respuesta no puede estar vacía.");
+    if (text.length > 2000) throw new HttpsError("invalid-argument", "La respuesta puede tener hasta 2000 caracteres.");
+
+    const db = admin.firestore();
+    const membership = await db.doc(`agencyMemberships/${uid}`).get();
+    const m = membership.data();
+    const agencyId: string = m?.agencyId ?? uid;
+    // Mismo criterio que hasSection(…, "leads") del portal (sin `sections` guardado = acceso de siempre).
+    if (m && m.role !== "owner" && Array.isArray(m.sections) && !m.sections.includes("leads")) {
+      throw new HttpsError("permission-denied", "No tenés acceso a la sección Leads.");
+    }
+
+    const leadRef = db.doc(`leads/${leadId}`);
+    const lead = (await leadRef.get()).data();
+    if (!lead || lead.sellerId !== agencyId) throw new HttpsError("not-found", "No encontramos ese lead.");
+    if (lead.mercadoLibre?.kind !== "question") throw new HttpsError("failed-precondition", "Este lead no es una pregunta de Mercado Libre.");
+    const qRef = leadRef.collection("mlQuestions").doc(String(questionId));
+    const q = (await qRef.get()).data();
+    if (!q) throw new HttpsError("not-found", "No encontramos esa pregunta.");
+    if (q.status !== UNANSWERED) throw new HttpsError("failed-precondition", "Esa pregunta ya fue respondida o cerrada en Mercado Libre.");
+
+    try {
+      await mlSend(agencyId, "POST", "/answers", { question_id: Number(questionId), text });
+    } catch (err) {
+      console.error("mlAnswerQuestion", leadId, questionId, err);
+      return { ok: false, errors: mlErrorMessages(err) };
+    }
+    await qRef.update({
+      status: "ANSWERED",
+      answerText: text,
+      answeredAt: admin.firestore.FieldValue.serverTimestamp(),
+      answeredBy: uid,
+    });
+    await refreshMlQuestionLead(leadRef);
+    return { ok: true };
   }
 );

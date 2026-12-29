@@ -8,11 +8,12 @@
 
 import { AssigneeSelect } from "@/components/AssigneeSelect";
 import { DeliveryQrCode } from "@/components/DeliveryQrCode";
+import { MlQuestionsPanel } from "@/components/MlQuestionsPanel";
 import { ThousandsInput } from "@/components/ThousandsInput";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAgencyMe } from "@/hooks/useAgencyMe";
 import { parseJsonResponse } from "@/lib/api-client";
-import { LEAD_STATUS_LABELS, MANUAL_CONTACT_SOURCE_LABELS, LeadDetail, LeadMessage, LeadStatus } from "@/lib/leads";
+import { LEAD_STATUS_LABELS, MANUAL_CONTACT_SOURCE_LABELS, ML_CHANNEL_LABELS, LeadDetail, LeadMessage, LeadStatus } from "@/lib/leads";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -289,6 +290,7 @@ export default function LeadDetailPage() {
   const title = veh?.brand || veh?.model ? `${veh?.brand ?? ""} ${veh?.model ?? ""} ${veh?.year ?? ""}`.trim() : "Consulta general";
   const buyerName = manual?.name || (buyer?.firstName || buyer?.lastName ? `${buyer?.firstName ?? ""} ${buyer?.lastName ?? ""}`.trim() : "Comprador");
   const isWeb = lead.source === "web";
+  const ml = lead.mercadoLibre ?? null;
   const canAct = !lead.deletedAt && lead.status !== "won" && lead.status !== "lost";
   const isOrganic = !!lead.conversationId;
   const canDelete = !lead.deletedAt && !!manual && !lead.saleOperationId;
@@ -301,21 +303,31 @@ export default function LeadDetailPage() {
 
       <div
         className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border p-4 ${
-          isWeb ? "border-blue-500/30 bg-blue-500/5" : manual ? "border-amber-500/30 bg-amber-500/5" : "border-border bg-card"
+          ml
+            ? "border-yellow-400/70 bg-yellow-400/5"
+            : isWeb
+              ? "border-blue-500/30 bg-blue-500/5"
+              : manual
+                ? "border-amber-500/30 bg-amber-500/5"
+                : "border-border bg-card"
         }`}
       >
         <div>
           <p className="text-base font-bold">{title}</p>
           <p className="text-sm text-muted-foreground">
             {buyerName}
-            {isWeb ? (
+            {ml ? (
+              <span className="ml-1.5 rounded-full bg-[#ffe600] px-1.5 py-0.5 text-[10px] font-semibold text-[#2d3277]">
+                Mercado Libre · {ml.kind === "question" ? "Pregunta" : ML_CHANNEL_LABELS[ml.lastChannel ?? ""] ?? "Contacto"}
+              </span>
+            ) : isWeb ? (
               <span className="ml-1.5 rounded-full bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600">🌐 Consulta web</span>
             ) : isOrganic ? (
               <span className="ml-1.5 rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">App</span>
             ) : (
               <span className="ml-1.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600">Manual</span>
             )}
-            {!isWeb && manual?.contactSource && MANUAL_CONTACT_SOURCE_LABELS[manual.contactSource] && (
+            {!isWeb && !ml && manual?.contactSource && MANUAL_CONTACT_SOURCE_LABELS[manual.contactSource] && (
               <span className="ml-1.5 rounded-full bg-muted/20 px-1.5 py-0.5 text-[10px] font-semibold">
                 {MANUAL_CONTACT_SOURCE_LABELS[manual.contactSource]}
               </span>
@@ -347,6 +359,24 @@ export default function LeadDetailPage() {
             </p>
           )}
           <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {ml?.permalink && (
+              <a
+                href={ml.permalink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold"
+              >
+                Ver publicación en ML ↗
+              </a>
+            )}
+            {ml && lead.vehicleId && (
+              <Link
+                href={`/dashboard/stock/${lead.vehicleId}`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold"
+              >
+                Ver el auto en Stock
+              </Link>
+            )}
             {manual?.phone && (
               <a
                 href={`https://wa.me/${manual.phone.replace(/\D/g, "")}?text=${encodeURIComponent(
@@ -881,6 +911,17 @@ export default function LeadDetailPage() {
               {sending ? "Enviando…" : "Enviar"}
             </button>
           </div>
+        </div>
+      ) : ml?.kind === "question" ? (
+        <MlQuestionsPanel leadId={lead.id} onAnswered={() => setReloadKey((k) => k + 1)} />
+      ) : ml ? (
+        <div className="flex flex-col gap-1 rounded-2xl border border-border bg-card p-4">
+          <p className="text-sm font-semibold">Qué pasó en Mercado Libre</p>
+          <p className="text-sm text-muted-foreground">
+            {buyerName} tocó <b>{ML_CHANNEL_LABELS[ml.lastChannel ?? ""] ?? "Contactar"}</b> en tu aviso. Mercado Libre nos pasó
+            sus datos para que lo sigas desde acá: asignalo, avanzalo y cerralo como cualquier otro lead. Si vuelve a tocar un botón
+            del mismo aviso, se suma a este lead.
+          </p>
         </div>
       ) : (
         <p className="rounded-2xl border border-dashed border-border bg-card p-6 text-center text-sm text-muted-foreground">

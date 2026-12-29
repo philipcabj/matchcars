@@ -99,6 +99,17 @@ export const GET = withApiErrors(async (request) => {
         manualContact: data.manualContact ?? null,
         source: data.source ?? null,
         webLead: data.webLead ?? null,
+        mercadoLibre: data.mercadoLibre
+          ? {
+              kind: data.mercadoLibre.kind,
+              itemId: data.mercadoLibre.itemId,
+              permalink: data.mercadoLibre.permalink ?? null,
+              buyerNickname: data.mercadoLibre.buyerNickname ?? null,
+              pendingCount: data.mercadoLibre.pendingCount ?? 0,
+              oldestPendingAt: toIso(data.mercadoLibre.oldestPendingAt),
+              lastChannel: data.mercadoLibre.lastChannel ?? null,
+            }
+          : null,
         lastMessage: data.lastMessage ?? null,
         lastMessageAt: toIso(data.lastMessageAt),
         unreadCount: data.unreadCount ?? 0,
@@ -119,6 +130,7 @@ export const GET = withApiErrors(async (request) => {
   const lostCount = leads.filter((l) => l.status === "lost").length;
   const arsTotal = wonLeads.filter((l) => (l.dealCurrency || "ARS") !== "USD").reduce((s, l) => s + (l.dealPrice || 0), 0);
   const usdTotal = wonLeads.filter((l) => l.dealCurrency === "USD").reduce((s, l) => s + (l.dealPrice || 0), 0);
+  const mlPendingCount = leads.reduce((s, l) => s + (l.mercadoLibre?.pendingCount ?? 0), 0);
   const conversionRate = total > 0 ? Math.round((wonCount / total) * 100) : 0;
 
   const allDocsData = activeDocs.map((d) => d.data());
@@ -149,6 +161,7 @@ export const GET = withApiErrors(async (request) => {
       leadsLastMonth,
       salesThisMonth,
       salesLastMonth,
+      mlPendingCount,
     },
     salesByMonth,
   });

@@ -117,6 +117,17 @@ export const GET = withApiErrors(async (request, ctx: RouteContext<"/api/agency/
     manualContact: data.manualContact ?? null,
     source: data.source ?? null,
     webLead: data.webLead ?? null,
+    mercadoLibre: data.mercadoLibre
+      ? {
+          kind: data.mercadoLibre.kind,
+          itemId: data.mercadoLibre.itemId,
+          permalink: data.mercadoLibre.permalink ?? null,
+          buyerNickname: data.mercadoLibre.buyerNickname ?? null,
+          pendingCount: data.mercadoLibre.pendingCount ?? 0,
+          oldestPendingAt: toIso(data.mercadoLibre.oldestPendingAt),
+          lastChannel: data.mercadoLibre.lastChannel ?? null,
+        }
+      : null,
     lastMessage: data.lastMessage ?? null,
     lastMessageAt: toIso(data.lastMessageAt),
     dealPrice: data.dealPrice ?? null,
