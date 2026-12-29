@@ -12,6 +12,7 @@ import sharp from "sharp";
 import AdmZip from "adm-zip";
 import Papa from "papaparse";
 import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
+import { matchVehicles, type SearchVehiclesInput, type VehicleMiniCard } from "./advisorSearch";
 
 admin.initializeApp();
 
@@ -403,35 +404,9 @@ export const runPostSaleTasks = onSchedule("every 6 hours", async () => {
 
 // ─── IA Advisor — chatWithAdvisor ────────────────────────────────────────────
 
-interface SearchVehiclesInput {
-  brand?: string;
-  model?: string;
-  minPrice?: number;
-  maxPrice?: number;
-  minYear?: number;
-  maxYear?: number;
-  maxKm?: number;
-  province?: string;
-  fuelType?: string;
-  acceptsSwap?: boolean;
-  acceptsFinancing?: boolean;
-}
-
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
-}
-
-interface VehicleMiniCard {
-  id: string;
-  brand: string;
-  model: string;
-  year: number;
-  price: number;
-  currency: string;
-  km: number;
-  province: string;
-  coverImage: string;
 }
 
 interface ChatResponse {
@@ -449,7 +424,9 @@ REGLAS:
 - Si encontrás resultados, presentalos de forma entusiasta pero honesta
 - Si no hay resultados, sugerí ampliar criterios y volvé a buscar con parámetros más flexibles
 - Nunca inventes datos de vehículos que no vienen de la búsqueda
-- Los precios son en pesos argentinos (ARS). "Palos" o "melones" = millones de pesos
+- Hay autos en pesos (ARS) y en dólares (USD): decí siempre la moneda de cada uno. "Palos" o "melones" = millones de pesos
+- Si el presupuesto está en dólares, buscá con currency "USD". La búsqueda compara las dos monedas sola: no conviertas vos
+- Si un auto viene sin carrocería, no afirmes que es SUV, sedán, etc. salvo que estés seguro por el modelo
 - Sé conciso: respuestas de 2-4 líneas máximo, sin listas largas
 
 FLUJO IDEAL:
@@ -459,67 +436,26 @@ FLUJO IDEAL:
 4. Presentá los resultados destacando lo mejor de cada uno
 5. Ofrecé refinar si el usuario no quedó conforme`;
 
-async function searchVehiclesInFirestore(
-  params: SearchVehiclesInput
-): Promise<VehicleMiniCard[]> {
-  let baseQuery: admin.firestore.Query = db
-    .collection("vehicles")
-    .where("published", "==", true)
-    .where("status", "==", "available");
-
-  if (params.brand) {
-    baseQuery = baseQuery.where("brand", "==", params.brand);
-  } else if (params.province) {
-    baseQuery = baseQuery.where("province", "==", params.province);
-  } else if (params.fuelType) {
-    baseQuery = baseQuery.where("fuelType", "==", params.fuelType);
+// Blue de dolarapi; si no responde, la cotización cargada en el panel (igual que lib/pricing.ts en la app).
+async function getUsdRate(): Promise<number> {
+  try {
+    const res = await fetch("https://dolarapi.com/v1/dolares/blue", { signal: AbortSignal.timeout(4000) });
+    const rate = Number(((await res.json()) as { venta?: number }).venta);
+    if (rate > 100) return rate;
+  } catch (e) {
+    console.warn("[asesor] dolarapi", e);
   }
+  const rate = Number((await db.doc("config/pricing").get()).data()?.usdToArsRate);
+  return rate > 100 ? rate : 1200;
+}
 
-  const snapshot = await baseQuery.limit(50).get();
-
-  type RawDoc = { id: string } & Record<string, unknown>;
-
-  const raw: RawDoc[] = snapshot.docs.map(
-    (d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) } as RawDoc)
-  );
-
-  const filtered = raw.filter((v) => {
-    const price = Number(v.price ?? 0);
-    const year = Number(v.year ?? 0);
-    const km = Number(v.km ?? 0);
-    const model = String(v.model ?? "").toLowerCase();
-    const province = String(v.province ?? "").toLowerCase();
-    const fuelType = String(v.fuelType ?? "").toLowerCase();
-
-    if (params.model && !model.includes(params.model.toLowerCase())) return false;
-    if (params.province && province !== params.province.toLowerCase()) return false;
-    if (params.fuelType && fuelType !== params.fuelType.toLowerCase()) return false;
-    if (params.minPrice !== undefined && price < params.minPrice) return false;
-    if (params.maxPrice !== undefined && price > params.maxPrice) return false;
-    if (params.minYear !== undefined && year < params.minYear) return false;
-    if (params.maxYear !== undefined && year > params.maxYear) return false;
-    if (params.maxKm !== undefined && km > params.maxKm) return false;
-    if (params.acceptsSwap === true && !v.acceptsTradeIn) return false;
-    if (params.acceptsFinancing === true && !v.acceptsFinancing) return false;
-    return true;
-  });
-
-  return filtered.slice(0, 5).map((v) => {
-    const images = v.images as Record<string, unknown> | undefined;
-    const gallery = Array.isArray(images?.gallery) ? images.gallery : [];
-    const coverImage = String(v.coverImage ?? images?.cover ?? gallery[0] ?? "");
-    return {
-      id: String(v.id),
-      brand: String(v.brand ?? ""),
-      model: String(v.model ?? ""),
-      year: Number(v.year ?? 0),
-      price: Number(v.price ?? 0),
-      currency: String(v.currency ?? "ARS"),
-      km: Number(v.km ?? 0),
-      province: String(v.province ?? ""),
-      coverImage,
-    };
-  });
+async function searchVehiclesInFirestore(params: SearchVehiclesInput): Promise<VehicleMiniCard[]> {
+  // shortcut: filtra en memoria hasta 500 autos; si el catálogo los supera, filtrar por marca o provincia en la consulta.
+  const [snapshot, usdRate] = await Promise.all([
+    db.collection("vehicles").where("published", "==", true).where("status", "==", "available").limit(500).get(),
+    getUsdRate(),
+  ]);
+  return matchVehicles(snapshot.docs.map((d) => ({ ...d.data(), id: d.id })), params, usdRate);
 }
 
 export const chatWithAdvisor = onCall(
@@ -551,13 +487,15 @@ export const chatWithAdvisor = onCall(
                 properties: {
                   brand: { type: SchemaType.STRING, description: "Marca del vehículo (Ford, Toyota, Volkswagen, etc.)" },
                   model: { type: SchemaType.STRING, description: "Modelo del vehículo" },
-                  minPrice: { type: SchemaType.NUMBER, description: "Precio mínimo en ARS" },
-                  maxPrice: { type: SchemaType.NUMBER, description: "Precio máximo en ARS" },
+                  bodyType: { type: SchemaType.STRING, description: "Sedán | Hatchback | SUV | Pickup | Utilitario" },
+                  minPrice: { type: SchemaType.NUMBER, description: "Precio mínimo, en la moneda de currency" },
+                  maxPrice: { type: SchemaType.NUMBER, description: "Precio máximo, en la moneda de currency" },
+                  currency: { type: SchemaType.STRING, description: "ARS | USD. Moneda del presupuesto; ARS si no aclara" },
                   minYear: { type: SchemaType.NUMBER, description: "Año mínimo" },
                   maxYear: { type: SchemaType.NUMBER, description: "Año máximo" },
                   maxKm: { type: SchemaType.NUMBER, description: "Kilometraje máximo" },
                   province: { type: SchemaType.STRING, description: "Provincia argentina" },
-                  fuelType: { type: SchemaType.STRING, description: "nafta | diesel | gnc | hibrido | electrico" },
+                  fuelType: { type: SchemaType.STRING, description: "Nafta | Diésel | GNC | Híbrido | Eléctrico" },
                   acceptsSwap: { type: SchemaType.BOOLEAN, description: "true si quiere permutar" },
                   acceptsFinancing: { type: SchemaType.BOOLEAN, description: "true si necesita financiamiento" },
                 },
@@ -610,6 +548,7 @@ export const chatWithAdvisor = onCall(
                   currency: v.currency,
                   km: v.km,
                   province: v.province,
+                  bodyType: v.bodyType,
                 })),
               },
             },
