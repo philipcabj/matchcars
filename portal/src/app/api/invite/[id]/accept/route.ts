@@ -6,6 +6,7 @@
 import { requireUid } from "@/lib/api-auth";
 import { withApiErrors } from "@/lib/api-handler";
 import { adminDb } from "@/lib/firebase-admin";
+import { getUserEmail } from "@/lib/user-email";
 import { sanitizeSections } from "@/lib/sections";
 import { FieldValue } from "firebase-admin/firestore";
 
@@ -24,7 +25,7 @@ export const POST = withApiErrors(async (request, ctx: RouteContext<"/api/invite
     return Response.json({ error: "Esta invitación venció." }, { status: 400 });
   }
 
-  const myEmail = String(userSnap.data()?.email || "").trim().toLowerCase();
+  const myEmail = await getUserEmail(uid);
   if (!myEmail || myEmail !== String(invite.email).trim().toLowerCase()) {
     return Response.json({ error: "Esta invitación es para otra dirección de email." }, { status: 403 });
   }

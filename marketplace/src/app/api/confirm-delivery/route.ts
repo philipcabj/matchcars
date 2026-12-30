@@ -75,7 +75,7 @@ export async function POST(request: NextRequest) {
   const buyerSnap = await adminDb.doc(`users/${sale.buyerId}`).get();
   const buyerData = buyerSnap.data() ?? {};
   const reviewerName =
-    `${buyerData.firstName ?? ""} ${buyerData.lastName ?? ""}`.trim() || buyerData.displayName || buyerData.email || "Comprador";
+    `${buyerData.firstName ?? ""} ${buyerData.lastName ?? ""}`.trim() || buyerData.displayName || "Comprador";
 
   await submitSellerRatingServer({
     vehicleId,

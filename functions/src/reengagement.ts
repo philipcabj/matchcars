@@ -15,6 +15,7 @@
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onRequest } from "firebase-functions/v2/https";
 import * as admin from "firebase-admin";
+import { userEmail } from "./userEmail";
 import * as crypto from "crypto";
 
 // admin.initializeApp() lo hace index.ts — ver comentario en digest.ts.
@@ -81,7 +82,7 @@ export function unsubscribeUrl(uid: string, token: string, reason: "baja" | "com
 
 // Devuelve qué mail le toca hoy a un usuario, o null si no le toca ninguno.
 export function pickGroup(u: admin.firestore.DocumentData, isSeller: boolean, now: number): Group | null {
-  if (u.isTestAccount || u.role === "admin" || !u.email || u.marketingEmails === false) return null;
+  if (u.isTestAccount || u.role === "admin" || u.marketingEmails === false) return null;
   const idle = now - (millis(u.lastLoginAt) || millis(u.createdAt));
   if (!idle || idle < 30 * DAY_MS) return null;
   const re = u.reengagement || {};
@@ -316,11 +317,13 @@ export const sendReengagementEmails = onSchedule(
       if (group === "B" && userDrops.length === 0) continue; // sin bajas de precio no hay nada que contar
 
       try {
+        const email = await userEmail(userDoc.id);
+        if (!email) continue;
         const token: string = u.reengagement?.unsubToken || crypto.randomBytes(16).toString("hex");
         const mail = buildMail(group, { name: u.firstName || "", uid: userDoc.id, token, publishedCount, drops: userDrops });
         const unsub = unsubscribeUrl(userDoc.id, token);
         await db.collection("mail").add({
-          to: [u.email],
+          to: [email],
           toUids: [userDoc.id],
           from: FROM,
           message: {

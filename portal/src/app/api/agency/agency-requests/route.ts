@@ -136,7 +136,7 @@ export const POST = withApiErrors(async (request) => {
 
   const ownerSnap = await adminDb.doc(`users/${agencyId}`).get();
   const ownerData = ownerSnap.data() ?? {};
-  const agencyName = ownerData.agencyName || ownerData.displayName || ownerData.email || "Agencia";
+  const agencyName = ownerData.agencyName || ownerData.displayName || "Agencia";
 
   const yearMin = Number.isFinite(Number(body.yearMin)) && body.yearMin ? Number(body.yearMin) : null;
   const yearMax = Number.isFinite(Number(body.yearMax)) && body.yearMax ? Number(body.yearMax) : null;

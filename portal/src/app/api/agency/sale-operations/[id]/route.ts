@@ -328,7 +328,7 @@ export const PATCH = withApiErrors(async (request, ctx: RouteContext<"/api/agenc
     await adminDb.runTransaction(async (t) => {
       t.set(vehicleRef, {
         userId: agencyId,
-        userName: ownerData.agencyName || ownerData.displayName || ownerData.email || "Agencia",
+        userName: ownerData.agencyName || ownerData.displayName || "Agencia",
         userPlan: ownerData.plan || "free",
         brand: tradeIn.marca,
         model: tradeIn.modelo,

@@ -7,6 +7,7 @@
 // a gratis y vuelva a contratar.
 import { onDocumentUpdated } from "firebase-functions/v2/firestore";
 import * as admin from "firebase-admin";
+import { userEmail } from "./userEmail";
 
 // admin.initializeApp() lo hace index.ts — ver comentario en digest.ts.
 
@@ -85,12 +86,11 @@ export const sendPortalWelcomeEmail = onDocumentUpdated(
     if (isPaid(before.plan) || !isPaid(after.plan)) return;
     if (after.portalWelcomeSentAt) return;
 
-    const email: string | undefined = after.email;
-    if (!email) return;
-
     const db = admin.firestore();
     const uid = event.params.uid;
     try {
+      const email = await userEmail(uid);
+      if (!email) return;
       await db.collection("mail").add({
         to: [email],
         toUids: [uid],

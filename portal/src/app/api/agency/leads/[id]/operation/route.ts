@@ -8,6 +8,7 @@ import { requireUid } from "@/lib/api-auth";
 import { withApiErrors } from "@/lib/api-handler";
 import { requireCRMAccess, resolveMembership } from "@/lib/agency-server";
 import { adminDb } from "@/lib/firebase-admin";
+import { getUserEmail } from "@/lib/user-email";
 import { sendNotificationEmail } from "@/lib/notify-mail";
 import { AGENCY_ROLE_PERMISSIONS } from "@/lib/plans";
 import { buildDefaultChecklist } from "@/lib/sale-operations";
@@ -42,8 +43,7 @@ export const POST = withApiErrors(async (request, ctx: RouteContext<"/api/agency
   // el código de firma; queda null y la agencia lo agrega/reenvía después.
   let buyerContactEmail: string | null = lead.manualContact?.email || null;
   if (!buyerContactEmail && lead.buyerId) {
-    const buyerSnap = await adminDb.doc(`users/${lead.buyerId}`).get();
-    buyerContactEmail = buyerSnap.data()?.email || null;
+    buyerContactEmail = await getUserEmail(lead.buyerId);
   }
 
   const buyerAccessToken = randomUUID();

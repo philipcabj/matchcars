@@ -134,7 +134,6 @@ export default async function UserProfilePage({ params }: { params: Promise<{ ui
           <div className="rounded-2xl border border-border bg-card p-5">
             <SellerContactButtons
               whatsapp={profile.whatsapp}
-              email={profile.email}
               waMessage={`Hola! Vi tu perfil en MatchCars y quería consultarte.`}
             />
           </div>

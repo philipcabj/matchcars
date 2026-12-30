@@ -6,6 +6,7 @@
 import "server-only";
 
 import { adminDb } from "@/lib/firebase-admin";
+import { getUserEmail } from "@/lib/user-email";
 
 export type PortalEmailType =
   | "offer_accepted"
@@ -13,8 +14,6 @@ export type PortalEmailType =
   | "deal_canceled"
   | "vehicle_sold"
   | "team_invite"
-  | "vehicle_approved"
-  | "moderation_rejected"
   | "vehicle_deleted_by_admin"
   // Portal del comprador (Módulo A) — firma electrónica de Seña/Boleto y
   // pedidos de documentación, ver portal/src/app/mi-operacion/[token].
@@ -191,33 +190,6 @@ export async function sendNotificationEmail(type: PortalEmailType, data: EmailDa
         );
         break;
       }
-      case "vehicle_approved": {
-        const car = escapeHtml(data.carModel || "Tu publicación");
-        subject = subject || "¡Tu publicación ya está activa!";
-        html = buildTemplate(
-          "✅",
-          "¡Tu publicación ya está activa!",
-          `<strong>${car}</strong> ya está visible para todos los compradores en MatchCars.`,
-          "Ver publicación",
-          ctaLink
-        );
-        break;
-      }
-      case "moderation_rejected": {
-        const car = escapeHtml(data.carModel || "Tu publicación");
-        const reason = data.messagePreview ? escapeHtml(data.messagePreview) : "";
-        subject = subject || "Tu publicación fue rechazada para corrección";
-        html = buildTemplate(
-          "⚠️",
-          "Tu publicación necesita cambios",
-          `<strong>${car}</strong> fue rechazada por moderación${
-            reason ? `:<br/><em>"${reason}"</em>` : "."
-          }<br/>Corregila y volvé a publicarla desde la app.`,
-          "Ir a la app",
-          ctaLink
-        );
-        break;
-      }
       case "vehicle_deleted_by_admin": {
         const car = escapeHtml(data.carModel || "Tu publicación");
         const reason = data.messagePreview ? escapeHtml(data.messagePreview) : "";
@@ -341,9 +313,7 @@ export async function sendNotificationEmail(type: PortalEmailType, data: EmailDa
 
     let recipientEmail = data.recipientEmail || "";
     if (!recipientEmail && data.recipientUid) {
-      const userSnap = await adminDb.doc(`users/${data.recipientUid}`).get();
-      if (!userSnap.exists) return;
-      recipientEmail = userSnap.data()?.email || "";
+      recipientEmail = (await getUserEmail(data.recipientUid)) || "";
     }
     if (!recipientEmail) return;
 

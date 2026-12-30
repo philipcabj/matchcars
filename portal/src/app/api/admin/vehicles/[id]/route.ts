@@ -13,7 +13,7 @@ import { deleteVehicleAsAdmin } from "@/lib/admin-vehicle-actions";
 import { requireAdminRole, requireSuperAdmin } from "@/lib/api-auth";
 import { withApiErrors } from "@/lib/api-handler";
 import { adminDb } from "@/lib/firebase-admin";
-import { sendNotificationEmail } from "@/lib/notify-mail";
+import { getUserEmail } from "@/lib/user-email";
 import { sendPushNotification } from "@/lib/notify-push";
 
 // GET -> detalle completo de CUALQUIER publicación (no scopeado a agencia,
@@ -32,7 +32,7 @@ export const GET = withApiErrors(async (request, { params }: { params: Promise<{
   let ownerPlan: string | null = null;
   if (data.userId) {
     const ownerSnap = await adminDb.doc(`users/${data.userId}`).get();
-    ownerEmail = ownerSnap.data()?.email ?? null;
+    ownerEmail = await getUserEmail(data.userId);
     ownerPlan = ownerSnap.data()?.plan ?? null;
   }
 
@@ -107,6 +107,7 @@ export const PATCH = withApiErrors(async (request, { params }: { params: Promise
         entityId: id,
         summary: `Publicación aprobada por administración (${carModel || id})`,
       });
+      // Este aviso también dispara el mail (mailOnReview, en functions/src/eventMails.ts).
       const notifRef = adminDb.collection(`users/${ownerId}/system_notifications`).doc();
       notifRef
         .set({
@@ -119,14 +120,6 @@ export const PATCH = withApiErrors(async (request, { params }: { params: Promise
           read: false,
         })
         .catch(() => {});
-
-      sendNotificationEmail("vehicle_approved", {
-        recipientUid: ownerId,
-        senderName: "MatchCars",
-        subject: "¡Tu publicación ya está activa!",
-        carModel,
-        ctaLink: `https://matchcars.app/car/${id}`,
-      }).catch(() => {});
 
       adminDb
         .doc(`users/${ownerId}`)
@@ -176,14 +169,6 @@ export const PATCH = withApiErrors(async (request, { params }: { params: Promise
           createdAt: new Date(),
           read: false,
         });
-
-      sendNotificationEmail("moderation_rejected", {
-        recipientUid: ownerId,
-        senderName: "MatchCars",
-        subject: "Tu publicación fue rechazada para corrección",
-        carModel,
-        messagePreview: reason || undefined,
-      }).catch(() => {});
 
       adminDb
         .doc(`users/${ownerId}`)

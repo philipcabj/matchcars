@@ -7,7 +7,16 @@ process.env.GCLOUD_PROJECT = `demo-mails-${Date.now()}`;
 const require = createRequire(new URL("../functions/package.json", import.meta.url));
 const admin = require("firebase-admin");
 admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT });
+// Cuentas de mentira: el mail sale de Firebase Auth, nunca del perfil.
+const accounts = { ana: "ana@x.com", vende: "vende@x.com", otro: "otro@x.com", jefe: "jefe@x.com" };
+const missing = () => Promise.reject(Object.assign(new Error("no existe"), { code: "auth/user-not-found" }));
+Object.defineProperty(admin, "auth", { value: () => ({
+  getUser: async (uid) => (uid in accounts ? { uid, email: accounts[uid] } : missing()),
+  getUserByEmail: async (email) => { const uid = Object.keys(accounts).find((k) => accounts[k] === email); return uid ? { uid, email } : missing(); },
+  getUsers: async (ids) => ({ users: ids.filter(({ uid }) => uid in accounts).map(({ uid }) => ({ uid, email: accounts[uid] })) }),
+}) });
 const mails = require(process.env.EVENT_MAILS || "./lib/eventMails.js");
+const { hideUserEmail, findUserByEmail, staffUserEmails } = require(process.env.USER_EMAIL || "./lib/userEmail.js");
 const db = admin.firestore();
 const set = (path, data) => db.doc(path).set(data);
 const now = admin.firestore.Timestamp.now();
@@ -27,7 +36,7 @@ const check = async (name, expected, run) => {
 };
 const created = async (fn, path, params, data) => { await set(path, data); await fn.run({ id: `e${Math.random()}`, params, data: await db.doc(path).get() }); };
 
-for (const [uid, firstName] of [["ana", "Ana <b>"], ["vende", "Vera"], ["otro", "Otto"]]) await set(`users/${uid}`, { email: `${uid}@x.com`, firstName, lastName: "Paz" });
+for (const [uid, firstName] of [["ana", "Ana <b>"], ["vende", "Vera"], ["otro", "Otto"]]) await set(`users/${uid}`, { email: "FALSO@x.com", firstName, lastName: "Paz" });
 await set("vehicles/a1", { userId: "vende", brand: "Fiat", model: "Cronos", price: 100, currency: "USD", likedBy: [] });
 
 let n = 0;
@@ -105,7 +114,35 @@ await check("baja de precio, aunque el aviso llegue antes que el precio", [["ana
   await waiting;
 });
 await check("baja de precio inventada, o a quien no la pidió: sin mail", [], () => Promise.all([drop("ana", 1), drop("otro", 80)]));
-await check("a quien no tiene mail no se le manda", [], async () => { await set("users/ana", { firstName: "Ana" }); await message("ana_vende_a1", { senderId: "vende", text: "Hola" }); });
+await check("a quien no tiene mail no se le manda", [], async () => { delete accounts.ana; await message("ana_vende_a1", { senderId: "vende", text: "Hola" }); accounts.ana = "ana@x.com"; });
+
+const review = (userId, data) => { const notificationId = `r${n++}`; return created(mails.mailOnReview, `users/${userId}/system_notifications/${notificationId}`, { userId, notificationId }, data); };
+await check("publicación aprobada", [["vende", "ya está activa", "Fiat Cronos", "https://matchcars.app/car/a1"]], () => review("vende", { type: "vehicle_approved", vehicleId: "a1", brand: "FALSO" }));
+await check("publicación rechazada, con el motivo", [["vende", "rechazada", "Fiat Cronos", "Fotos &lt;borrosas&gt;"]], () => review("vende", { type: "vehicle_rejected", vehicleId: "a1", rejectionReason: "Fotos <borrosas>" }));
+await check("otros avisos del sistema, o el auto de otro: sin mail", [], async () => { await review("vende", { type: "vehicle_deleted_by_admin", vehicleId: "a1" }); await review("otro", { type: "vehicle_approved", vehicleId: "a1" }); });
+
+// Mail fuera del perfil, y las dos consultas que lo reemplazan en la app.
+const same = async (name, expected, run) => {
+  let got; try { got = await run(); } catch (e) { got = e.code ?? e.message; }
+  if (JSON.stringify(got) === JSON.stringify(expected)) return console.log(`bien   ${name}`);
+  failed++; console.log(`FALLA  ${name}: ${JSON.stringify(got)}`);
+};
+const by = (uid, data) => ({ auth: uid && { uid }, data });
+await set("users/jefe", { role: "admin" }); await set("users/malo", { isBlocked: true });
+await same("el mail se saca del perfil y el resto queda igual", { firstName: "Vera", lastName: "Paz" }, async () => {
+  const after = await db.doc("users/vende").get();
+  await hideUserEmail.run({ data: { after } }); await hideUserEmail.run({ data: { after: await after.ref.get() } });
+  return (await after.ref.get()).data();
+});
+await same("borrar una cuenta no falla", "ok", async () => { await hideUserEmail.run({ data: { after: await db.doc("users/nadie").get() } }); return "ok"; });
+await same("encontrar un comprador por mail, sin devolver el mail", ["vende", "Vera", false], async () => { const { user } = await findUserByEmail.run(by("ana", { email: " VENDE@x.com " })); return [user.id, user.firstName, JSON.stringify(user).includes("@")]; });
+await same("mail que no existe", { user: null }, () => findUserByEmail.run(by("ana", { email: "nadie@x.com" })));
+await same("un pedazo de mail no encuentra a nadie", { user: null }, () => findUserByEmail.run(by("ana", { email: "vende" })));
+await same("buscar sin sesión", "unauthenticated", () => findUserByEmail.run(by(null, { email: "vende@x.com" })));
+await same("buscar con la cuenta bloqueada", "permission-denied", () => findUserByEmail.run(by("malo", { email: "vende@x.com" })));
+await same("el equipo ve los mails", { emails: { ana: "ana@x.com", vende: "vende@x.com" } }, () => staffUserEmails.run(by("jefe", { uids: ["ana", "vende", "nadie", 5] })));
+await same("un usuario común no", "permission-denied", () => staffUserEmails.run(by("ana", { uids: ["vende"] })));
+await same("sin sesión tampoco", "unauthenticated", () => staffUserEmails.run(by(null, { uids: ["vende"] })));
 
 const all = (await db.collection("mail").get()).docs.map((d) => JSON.stringify(d.data()));
 if (all.some((m) => m.includes("FALSO") || m.includes("undefined"))) { failed++; console.log("FALLA  algún mail usa datos escritos por el teléfono, o sale con huecos"); } else console.log("bien   ningún mail usa datos inventados");

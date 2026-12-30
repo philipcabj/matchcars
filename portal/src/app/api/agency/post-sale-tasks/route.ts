@@ -28,7 +28,7 @@ export const GET = withApiErrors(async (request) => {
   const buyerNames = new Map(
     buyerDocs.map((d) => [
       d.id,
-      `${d.data()?.firstName ?? ""} ${d.data()?.lastName ?? ""}`.trim() || d.data()?.displayName || d.data()?.email || "Comprador",
+      `${d.data()?.firstName ?? ""} ${d.data()?.lastName ?? ""}`.trim() || d.data()?.displayName || "Comprador",
     ])
   );
 

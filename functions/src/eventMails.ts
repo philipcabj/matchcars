@@ -1,13 +1,15 @@
 // functions/src/eventMails.ts
-// Mails de avisos entre usuarios (mensaje, me gusta, oferta, venta, baja de precio).
+// Mails de avisos (mensaje, me gusta, oferta, venta, baja de precio, revisión de la publicación).
 // Antes los escribía la app en la colección `mail`, así que cualquiera con cuenta
 // podía mandar el texto que quisiera a nombre de MatchCars. Ahora salen de acá:
 // se disparan con el registro que la app ya guarda (también la versión publicada),
 // se verifican contra la base y el texto lo arma el servidor.
 // El portal manda los suyos (portal/src/lib/notify-mail.ts) y no escribe
-// offer_notifications, así que no se duplican.
+// offer_notifications, así que no se duplican. La revisión sale de acá también
+// cuando se hace desde el portal.
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import * as admin from "firebase-admin";
+import { userEmail } from "./userEmail";
 
 type Data = admin.firestore.DocumentData;
 
@@ -123,7 +125,7 @@ const money = (amount: unknown, currency: unknown) => `${currency === "USD" ? "U
 // `key` es el id del documento: el mismo aviso no sale dos veces, aunque
 // Firebase repita el evento o alguien ponga y saque el me gusta.
 async function send(key: string, uid: string, mail: { subject: string; icon: string; title: string; body: string; cta: string; link?: string }) {
-  const email = (await read(`users/${uid}`))?.email;
+  const email = await userEmail(uid);
   if (!email) return;
   try {
     await admin.firestore().doc(`mail/${key}`).create({
@@ -297,4 +299,29 @@ export const mailOnPriceDrop = onDocumentCreated("users/{userId}/price_alert_not
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
+});
+
+// ─── Revisión de publicaciones ──────────────────────────────────────────────
+
+// Al aprobar o rechazar, la app y el portal dejan este aviso; el mail sale de acá.
+export const mailOnReview = onDocumentCreated("users/{userId}/system_notifications/{notificationId}", async (event) => {
+  const uid = event.params.userId;
+  const { type, vehicleId, rejectionReason } = event.data?.data() ?? {};
+  if ((type !== "vehicle_approved" && type !== "vehicle_rejected") || typeof vehicleId !== "string" || !vehicleId || vehicleId.includes("/")) return;
+  const vehicle = await read(`vehicles/${vehicleId}`);
+  if (vehicle?.userId !== uid) return;
+
+  const boldCar = `<strong>${escapeHtml(carOf(vehicle))}</strong>`;
+  const reason = rejectionReason ? `<br/><br/>Motivo: <em>"${escapeHtml(String(rejectionReason))}"</em>` : "";
+  await send(`review_${event.params.notificationId}`, uid, type === "vehicle_approved"
+    ? {
+        subject: "¡Tu publicación ya está activa!", icon: "✅", title: "¡Tu publicación ya está activa!",
+        body: `Revisamos ${boldCar} y ya está publicado. A partir de ahora es visible para todos los compradores en MatchCars.`,
+        cta: "Ver mi publicación", link: `${APP_URL}/car/${vehicleId}`,
+      }
+    : {
+        subject: "Tu publicación fue rechazada para corrección", icon: "⚠️", title: "Publicación rechazada",
+        body: `Un moderador revisó ${boldCar} y la marcó como rechazada para que la corrijas.${reason}<br/><br/>Corregí los datos y volvé a publicarla.`,
+        cta: "Editar publicación",
+      });
 });

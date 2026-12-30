@@ -104,7 +104,7 @@ export async function createAgencyVehicle(
   const currency = body.currency === "USD" ? "USD" : "ARS";
   const toggles = body.toggles ?? {};
   const isDealer = /pro_dealer/.test(plan);
-  const userName = isDealer && userData.agencyName ? userData.agencyName : userData.displayName || userData.email || "Agencia";
+  const userName = isDealer && userData.agencyName ? userData.agencyName : userData.displayName || "Agencia";
 
   // Igual que en la app: análisis adicional, no bloqueante — si falla, se publica igual sin flags.
   let risk = { flags: [] as string[], score: 0 };

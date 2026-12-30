@@ -20,7 +20,7 @@ export async function buildSaleDocumentData(
   ]);
   const ownerData = ownerSnap.data() ?? {};
   const vehicle = vehicleSnap?.exists ? vehicleSnap.data()! : null;
-  const agencyName = ownerData.agencyName || ownerData.displayName || ownerData.email || "Agencia";
+  const agencyName = ownerData.agencyName || ownerData.displayName || "Agencia";
 
   return {
     agencyName,

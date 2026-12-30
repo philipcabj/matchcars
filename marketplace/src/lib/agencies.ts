@@ -64,7 +64,7 @@ const fetchAgencies = cache(async (): Promise<Agency[]> => {
     const data = d.data();
     const name =
       data.agencyName ||
-      (data.firstName || data.lastName ? `${data.firstName ?? ""} ${data.lastName ?? ""}`.trim() : data.displayName || data.email || "Agencia");
+      (data.firstName || data.lastName ? `${data.firstName ?? ""} ${data.lastName ?? ""}`.trim() : data.displayName || "Agencia");
     return {
       id: d.id,
       slug: data.slug || null,
@@ -136,7 +136,6 @@ export interface AgencyProfile extends Agency {
   website: string;
   instagram: string;
   whatsapp: string;
-  email: string;
   soldCount: number;
   businessCoordinates: { latitude: number; longitude: number } | null;
 }
@@ -160,7 +159,7 @@ export async function getAgencyProfile(slugOrId: string): Promise<AgencyProfile 
   ]);
   const name =
     data.agencyName ||
-    (data.firstName || data.lastName ? `${data.firstName ?? ""} ${data.lastName ?? ""}`.trim() : data.displayName || data.email || "Agencia");
+    (data.firstName || data.lastName ? `${data.firstName ?? ""} ${data.lastName ?? ""}`.trim() : data.displayName || "Agencia");
   const coords = data.businessCoordinates;
   const businessCoordinates =
     coords && typeof coords.latitude === "number" && typeof coords.longitude === "number"
@@ -187,7 +186,6 @@ export async function getAgencyProfile(slugOrId: string): Promise<AgencyProfile 
     website: data.website || "",
     instagram: data.instagram || "",
     whatsapp: data.whatsapp || "",
-    email: data.email || "",
     soldCount: soldSnap.data().count,
     businessCoordinates,
   };

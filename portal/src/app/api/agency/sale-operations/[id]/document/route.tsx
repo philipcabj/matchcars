@@ -58,7 +58,7 @@ export const POST = withApiErrors(async (request, ctx: RouteContext<"/api/agency
   ]);
   const ownerData = ownerSnap.data() ?? {};
   const vehicle = vehicleSnap?.exists ? vehicleSnap.data()! : null;
-  const agencyName = ownerData.agencyName || ownerData.displayName || ownerData.email || "Agencia";
+  const agencyName = ownerData.agencyName || ownerData.displayName || "Agencia";
 
   let buffer: Buffer;
   let nombre: string;

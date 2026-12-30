@@ -6,6 +6,7 @@
 import { requireAdminRole } from "@/lib/api-auth";
 import { withApiErrors } from "@/lib/api-handler";
 import { adminDb } from "@/lib/firebase-admin";
+import { getUserEmail } from "@/lib/user-email";
 
 function toIso(ts: unknown): string | null {
   if (ts && typeof ts === "object" && "toDate" in ts) return (ts as { toDate: () => Date }).toDate().toISOString();
@@ -72,7 +73,7 @@ export const GET = withApiErrors(async (request) => {
         id: uSnap.id,
         firstName: data.firstName ?? "",
         lastName: data.lastName ?? "",
-        email: data.email ?? "",
+        email: (await getUserEmail(uid)) ?? "",
         isBlocked: !!data.isBlocked,
       },
       reports: userReports,

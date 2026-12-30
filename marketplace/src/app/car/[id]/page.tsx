@@ -214,7 +214,6 @@ export default async function CarDetailPage({ params }: { params: Promise<{ id: 
             <div className="mt-4">
               <SellerContactButtons
                 whatsapp={seller?.whatsapp ?? ""}
-                email={seller?.email ?? ""}
                 waMessage={`Hola! Vi tu ${vehicle.brand} ${vehicle.model} en MatchCars y quería consultarte.`}
               />
             </div>

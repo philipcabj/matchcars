@@ -4,24 +4,22 @@ import { APPLE_URL, PLAY_URL } from "@/lib/app-links";
 import { trackWebEvent } from "@/lib/ga";
 
 // Compartido entre la ficha del auto y el perfil de agencia — mismo patrón
-// de contacto: WhatsApp directo si el vendedor lo cargó, si no mail. El botón
+// de contacto: WhatsApp directo si el vendedor lo cargó. El mail del vendedor no
+// se muestra (es privado): para eso está el formulario de consulta. El botón
 // "Ver/Hacer una oferta en la app" que había acá se sacó por redundante: ya
 // están los botones de tienda debajo con el mismo destino, y duplicaba texto
 // sin agregar nada. Lo que sí queda siempre visible es la aclaración de que
 // ofertar, mensajear en privado y guardar favoritos son exclusivos de la app
-// — no depende de si hay WhatsApp/email cargado.
+// — no depende de si hay WhatsApp cargado.
 export function SellerContactButtons({
   whatsapp,
-  email,
   waMessage,
 }: {
   whatsapp: string;
-  email: string;
   waMessage: string;
 }) {
   const waDigits = whatsapp ? whatsapp.replace(/\D/g, "") : "";
   const waLink = waDigits ? `https://wa.me/${waDigits}?text=${encodeURIComponent(waMessage)}` : null;
-  const mailLink = !waLink && email ? `mailto:${email}` : null;
 
   return (
     <div className="flex flex-col gap-2">
@@ -34,15 +32,6 @@ export function SellerContactButtons({
           className="rounded-lg bg-[#25D366] px-4 py-2.5 text-center text-sm font-semibold text-white"
         >
           Escribir por WhatsApp
-        </a>
-      )}
-      {mailLink && (
-        <a
-          href={mailLink}
-          onClick={() => trackWebEvent("web_seller_contact_click", { channel: "email" })}
-          className="rounded-lg bg-accent px-4 py-2.5 text-center text-sm font-semibold text-accent-foreground"
-        >
-          Enviar email
         </a>
       )}
       <div className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3">

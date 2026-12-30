@@ -6,6 +6,7 @@
 import { requireUid } from "@/lib/api-auth";
 import { withApiErrors } from "@/lib/api-handler";
 import { adminDb } from "@/lib/firebase-admin";
+import { getUserEmail } from "@/lib/user-email";
 import { FieldValue } from "firebase-admin/firestore";
 
 const VALID_METHODS = ["email", "google", "apple"];
@@ -21,7 +22,7 @@ export const POST = withApiErrors(async (request) => {
     const userSnap = await adminDb.doc(`users/${uid}`).get();
     const data = userSnap.data();
     const name = `${data?.firstName ?? ""} ${data?.lastName ?? ""}`.trim() || data?.displayName || data?.agencyName || null;
-    const email = data?.email ?? null;
+    const email = await getUserEmail(uid);
 
     const forwardedFor = request.headers.get("x-forwarded-for");
     const ip = forwardedFor ? forwardedFor.split(",")[0].trim() : null;

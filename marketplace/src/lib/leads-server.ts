@@ -11,7 +11,7 @@
 // directo; el lead igual queda registrado.
 import "server-only";
 
-import { adminDb } from "@/lib/firebase-admin";
+import { adminAuth, adminDb } from "@/lib/firebase-admin";
 import { sendWebLeadEmail } from "@/lib/mail-server";
 import { FieldValue } from "firebase-admin/firestore";
 import crypto from "node:crypto";
@@ -159,7 +159,8 @@ async function notifySeller(args: {
   email?: string;
   message: string;
 }) {
-  const sellerEmail: string = args.seller.email || "";
+  // El mail no está en el perfil público: vive solo en Firebase Auth. Si falla, el push sale igual.
+  const sellerEmail = await adminAuth.getUser(args.sellerId).then((u) => u.email, (e) => console.error("[web-lead] mail del vendedor:", e));
   const ctaLink = args.isPaid
     ? `${PORTAL_URL}/dashboard/leads/${args.leadId}`
     : args.vehicleId

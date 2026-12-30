@@ -10,6 +10,7 @@
 import { requireSuperAdmin } from "@/lib/api-auth";
 import { withApiErrors } from "@/lib/api-handler";
 import { adminDb } from "@/lib/firebase-admin";
+import { getAllUserEmails } from "@/lib/user-email";
 
 function toMillis(ts: unknown): number {
   if (ts && typeof ts === "object" && "toMillis" in ts) return (ts as { toMillis: () => number }).toMillis();
@@ -22,9 +23,10 @@ function toIso(ts: unknown): string | null {
 
 export const GET = withApiErrors(async (request) => {
   await requireSuperAdmin(request);
-  const [snap, countSnap] = await Promise.all([
+  const [snap, countSnap, emails] = await Promise.all([
     adminDb.collection("users").limit(5000).get(),
     adminDb.collection("users").count().get(),
+    getAllUserEmails(),
   ]);
   const users = snap.docs.map((d) => {
     const data = d.data();
@@ -32,7 +34,7 @@ export const GET = withApiErrors(async (request) => {
       id: d.id,
       firstName: data.firstName ?? "",
       lastName: data.lastName ?? "",
-      email: data.email ?? "",
+      email: emails.get(d.id) ?? "",
       photoURL: data.photoURL ?? null,
       avatarColor: data.avatarColor ?? null,
       initials: data.initials ?? null,

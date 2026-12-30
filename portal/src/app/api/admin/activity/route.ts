@@ -47,7 +47,7 @@ export const GET = withApiErrors(async (request) => {
     const agencyDocs = await adminDb.getAll(...agencyIds.map((id) => adminDb.doc(`users/${id}`)));
     agencyDocs.forEach((snap, i) => {
       const data = snap.data();
-      const name = data?.agencyName || data?.displayName || data?.email || agencyIds[i];
+      const name = data?.agencyName || data?.displayName || agencyIds[i];
       agencyNames.set(agencyIds[i], name);
     });
   }

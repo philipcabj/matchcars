@@ -6,6 +6,7 @@ import { requireUid } from "@/lib/api-auth";
 import { withApiErrors } from "@/lib/api-handler";
 import { resolveMembership } from "@/lib/agency-server";
 import { adminDb } from "@/lib/firebase-admin";
+import { getUserEmail } from "@/lib/user-email";
 import { AGENCY_ROLE_PERMISSIONS, canAccessCRM, getIncludedSeats, getMaxCars, getPlanFeatures, getPlanLabel } from "@/lib/plans";
 import { ALL_SECTIONS, hasSection } from "@/lib/sections";
 
@@ -67,7 +68,7 @@ export const GET = withApiErrors(async (request) => {
         {
           uid: agencyId,
           role: "owner",
-          email: ownerData.email ?? null,
+          email: await getUserEmail(agencyId).catch(() => null),
           // Nombre y apellido de la persona, no el nombre comercial de la
           // agencia (ese ya se ve arriba, en el header) — importante sobre
           // todo para el selector de "quién sigue este lead".
@@ -75,7 +76,6 @@ export const GET = withApiErrors(async (request) => {
             `${ownerData.firstName ?? ""} ${ownerData.lastName ?? ""}`.trim() ||
             ownerData.displayName ||
             ownerData.agencyName ||
-            ownerData.email ||
             "Dueño/a",
           isImplicitOwner: true, // Todavía no tiene doc propio en /members — es normal en v1.
         },
@@ -88,7 +88,7 @@ export const GET = withApiErrors(async (request) => {
   return Response.json({
     agencyId,
     agencyExists: agencySnap.exists,
-    agencyName: ownerData.agencyName || ownerData.displayName || ownerData.email || "Mi agencia",
+    agencyName: ownerData.agencyName || ownerData.displayName || "Mi agencia",
     // logoUrl es el logo propio que carga la agencia (edit-profile.tsx); photoURL es el
     // avatar genérico de cuenta. Preferimos el logo cuando existe, como hace la app.
     avatarUrl: ownerData.logoUrl || ownerData.photoURL || null,

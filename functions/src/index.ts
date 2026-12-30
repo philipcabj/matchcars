@@ -1,5 +1,6 @@
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { assertNotBlocked } from "./accountStatus";
+import { userEmail } from "./userEmail";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onCall, HttpsError, onRequest } from "firebase-functions/v2/https";
 import { onObjectFinalized } from "firebase-functions/v2/storage";
@@ -27,8 +28,11 @@ export { weeklyAgencyDigest } from "./digest";
 // Push proactivo + contador de favoritos (functions/src/notify.ts).
 export { notifyOnVehiclePublished, sellerStalePush, maintainLikesCount } from "./notify";
 
-// Mails de avisos entre usuarios: mensajes, me gusta, ofertas, ventas y precio (functions/src/eventMails.ts).
-export { mailOnMessage, mailOnFavorite, mailOnOfferNotification, mailOnSaleAnswer, mailOnPriceDrop } from "./eventMails";
+// Mails de avisos: mensajes, me gusta, ofertas, ventas, precio y revisión de publicaciones (functions/src/eventMails.ts).
+export { mailOnMessage, mailOnFavorite, mailOnOfferNotification, mailOnSaleAnswer, mailOnPriceDrop, mailOnReview } from "./eventMails";
+
+// El mail de cada persona no va en su perfil público (functions/src/userEmail.ts).
+export { hideUserEmail, findUserByEmail, staffUserEmails } from "./userEmail";
 
 // Mail "tu portal está activo" al pasar de gratis a pago (functions/src/portalWelcome.ts).
 export { sendPortalWelcomeEmail } from "./portalWelcome";
@@ -179,7 +183,6 @@ export const logVehicleCreatedActivity = onDocumentCreated(
         `${actorData?.firstName ?? ""} ${actorData?.lastName ?? ""}`.trim() ||
         actorData?.displayName ||
         actorData?.agencyName ||
-        actorData?.email ||
         actorUid;
 
       const carLabel = [data.brand, data.model, data.year].filter(Boolean).join(" ") || "un auto";
@@ -245,8 +248,7 @@ export const expireFeaturedListings = onSchedule("every 6 hours", async () => {
 
 async function sendSimpleMail(recipientUid: string, subject: string, bodyHtml: string) {
   try {
-    const userSnap = await db.doc(`users/${recipientUid}`).get();
-    const email = userSnap.data()?.email;
+    const email = await userEmail(recipientUid);
     if (!email) return;
     await db.collection("mail").add({
       to: [email],
@@ -1546,7 +1548,7 @@ export const ogPreview = onRequest({ region: "us-central1", cors: false }, async
       pd?.agencyName ||
       (pd?.firstName || pd?.lastName
         ? `${pd?.firstName ?? ""} ${pd?.lastName ?? ""}`.trim()
-        : pd?.displayName || pd?.email || "Usuario");
+        : pd?.displayName || "Usuario");
     const title = isDealer ? `${name} | Agencia en Matchcars` : `${name} | Perfil en Matchcars`;
     const description = isDealer
       ? `Conocé la agencia ${name} en Matchcars. Mirá su stock de vehículos, reputación y contacto.`

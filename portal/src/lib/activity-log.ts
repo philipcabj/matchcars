@@ -34,7 +34,6 @@ async function resolveActorName(uid: string): Promise<string> {
     `${data.firstName ?? ""} ${data.lastName ?? ""}`.trim() ||
     data.displayName ||
     data.agencyName ||
-    data.email ||
     uid
   );
 }

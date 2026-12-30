@@ -4,6 +4,7 @@
 // para contar, no se manda el email (no molestar con un resumen vacío).
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import * as admin from "firebase-admin";
+import { userEmail } from "./userEmail";
 
 // admin.initializeApp() lo hace index.ts — acá solo se toma el Firestore
 // DENTRO del handler (no en el top level del módulo, que se evalúa antes que
@@ -113,11 +114,11 @@ export const weeklyAgencyDigest = onSchedule(
     for (const userDoc of usersSnap.docs) {
       const user = userDoc.data();
       if (user.weeklyDigestEmail === false) continue;
-      const email: string | undefined = user.email;
-      if (!email) continue;
       const agencyId = userDoc.id;
 
       try {
+        const email = await userEmail(agencyId);
+        if (!email) continue;
         const [leadsSnap, vehiclesSnap] = await Promise.all([
           db.collection("leads").where("sellerId", "==", agencyId).get(),
           db.collection("vehicles").where("userId", "==", agencyId).get(),

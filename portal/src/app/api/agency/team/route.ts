@@ -10,6 +10,7 @@ import { withApiErrors } from "@/lib/api-handler";
 import { logActivity } from "@/lib/activity-log";
 import { resolveMembership } from "@/lib/agency-server";
 import { adminDb } from "@/lib/firebase-admin";
+import { getUidByEmail } from "@/lib/user-email";
 import { sendNotificationEmail } from "@/lib/notify-mail";
 import { AGENCY_ROLE_LABELS, AGENCY_ROLE_PERMISSIONS, AgencyRole, getIncludedSeats } from "@/lib/plans";
 import { defaultSectionsForNewMember, sanitizeSections } from "@/lib/sections";
@@ -36,12 +37,12 @@ export const POST = withApiErrors(async (request) => {
   const ownerData = ownerSnap.data() ?? {};
   const plan: string = ownerData.plan || "free";
   const includedSeats = getIncludedSeats(plan);
-  const inviterName = ownerData.agencyName || ownerData.displayName || ownerData.email || "Tu agencia";
+  const inviterName = ownerData.agencyName || ownerData.displayName || "Tu agencia";
 
-  const [membersSnap, pendingInvitesSnap, targetSnap] = await Promise.all([
+  const [membersSnap, pendingInvitesSnap, targetUid] = await Promise.all([
     adminDb.collection(`agencies/${agencyId}/members`).get(),
     adminDb.collection("agencyInvites").where("agencyId", "==", agencyId).where("status", "==", "pending").get(),
-    adminDb.collection("users").where("email", "==", email).limit(1).get(),
+    getUidByEmail(email),
   ]);
 
   // +1 porque el dueño cuenta como un asiento aunque no tenga doc explícito en /members.
@@ -55,10 +56,8 @@ export const POST = withApiErrors(async (request) => {
   }
 
   // Camino 1: la cuenta ya existe -> se suma directo, como antes.
-  if (!targetSnap.empty) {
-    const targetDoc = targetSnap.docs[0];
-    const targetUid = targetDoc.id;
-
+  const targetData = targetUid ? (await adminDb.doc(`users/${targetUid}`).get()).data() : undefined;
+  if (targetUid && targetData) {
     if (targetUid === agencyId) {
       return Response.json({ error: "Esa cuenta ya es la dueña de la agencia." }, { status: 400 });
     }
@@ -66,7 +65,6 @@ export const POST = withApiErrors(async (request) => {
       return Response.json({ error: "Esa persona ya es parte del equipo." }, { status: 400 });
     }
 
-    const targetData = targetDoc.data();
     const memberData = {
       role,
       sections,

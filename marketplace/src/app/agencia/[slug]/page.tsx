@@ -129,7 +129,6 @@ export default async function AgencyProfilePage({ params }: { params: Promise<{ 
           <div className="rounded-2xl border border-border bg-card p-5">
             <SellerContactButtons
               whatsapp={agency.whatsapp}
-              email={agency.email}
               waMessage={`Hola! Vi tu perfil de ${agency.name} en MatchCars y quería consultarte.`}
             />
           </div>

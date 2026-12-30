@@ -48,7 +48,7 @@ export const POST = withApiErrors(async (request, ctx: RouteContext<"/api/agency
 
   const ownerSnap = await adminDb.doc(`users/${agencyId}`).get();
   const ownerData = ownerSnap.data() ?? {};
-  const responderAgencyName = ownerData.agencyName || ownerData.displayName || ownerData.email || "Agencia";
+  const responderAgencyName = ownerData.agencyName || ownerData.displayName || "Agencia";
 
   const now = FieldValue.serverTimestamp();
   const threadRef = await adminDb.collection("agencyThreads").add({

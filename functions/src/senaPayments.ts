@@ -21,6 +21,7 @@
 // el status sigue "available" hasta que la operación se cierre como siempre.
 import { onCall, onRequest, HttpsError } from "firebase-functions/v2/https";
 import { assertNotBlocked } from "./accountStatus";
+import { userEmail } from "./userEmail";
 import { defineSecret } from "firebase-functions/params";
 import * as admin from "firebase-admin";
 import { decryptMpToken } from "./mercadoPago";
@@ -112,7 +113,7 @@ async function queueMail(to: string | null | undefined, subject: string, bodyHtm
 
 async function actorName(uid: string): Promise<string> {
   const u = (await admin.firestore().doc(`users/${uid}`).get()).data();
-  return `${u?.firstName ?? ""} ${u?.lastName ?? ""}`.trim() || u?.displayName || u?.agencyName || u?.email || uid;
+  return `${u?.firstName ?? ""} ${u?.lastName ?? ""}`.trim() || u?.displayName || u?.agencyName || uid;
 }
 
 async function logAgencyActivity(agencyId: string, actorUid: string | null, actorName: string, entityId: string, summary: string) {
@@ -304,7 +305,7 @@ async function onSenaApproved(paymentRef: admin.firestore.DocumentReference, mp:
 
   if (!justApproved) return;
 
-  const ownerEmail = (await db.doc(`users/${p.sellerUid}`).get()).data()?.email;
+  const ownerEmail = await userEmail(p.sellerUid);
   const line = `${fmtArs(p.amount)} · OP-${p.operationNumber} · ${p.vehicleLabel}`;
   await Promise.all([
     queueMail(

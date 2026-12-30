@@ -363,7 +363,6 @@ export interface SellerProfile {
   plan: string;
   isDealer: boolean;
   whatsapp: string;
-  email: string;
   slug: string | null;
 }
 
@@ -379,7 +378,6 @@ export async function getSellerProfile(userId: string): Promise<SellerProfile | 
     plan,
     isDealer: plan !== "free" && plan !== "pro_internal",
     whatsapp: data.whatsapp || "",
-    email: data.email || "",
     slug: data.slug || null,
   };
 }
@@ -394,7 +392,6 @@ export interface UserProfile {
   isDealer: boolean;
   slug: string | null;
   whatsapp: string;
-  email: string;
 }
 
 // Perfil público de un vendedor particular (matchcars.app/user-profile/{uid}).
@@ -409,7 +406,6 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const displayName =
     data.displayName ||
     (data.firstName || data.lastName ? `${data.firstName ?? ""} ${data.lastName ?? ""}`.trim() : "") ||
-    data.email ||
     "Usuario";
 
   return {
@@ -422,7 +418,6 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
     isDealer: plan !== "free" && plan !== "pro_internal",
     slug: data.slug || null,
     whatsapp: data.whatsapp || "",
-    email: data.email || "",
   };
 }
 
