@@ -28,6 +28,7 @@
 import { onCall, onRequest, HttpsError } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
+import { assertNotBlocked } from "./accountStatus";
 import { defineSecret, defineString } from "firebase-functions/params";
 import * as admin from "firebase-admin";
 import * as crypto from "crypto";
@@ -933,6 +934,7 @@ export const mlPublishVehicle = onCall(
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "Tenés que iniciar sesión.");
     const agencyId = await resolvePublisherAgency(uid);
+    await assertNotBlocked(uid, agencyId);
     const { ref, v } = await loadPublishableVehicle(agencyId, request.data?.vehicleId);
 
     const title = String(request.data?.title ?? "").trim();

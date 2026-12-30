@@ -20,6 +20,7 @@
 // seña solo oculta el aviso (`published: false`) y deja `senaHold` en el auto;
 // el status sigue "available" hasta que la operación se cierre como siempre.
 import { onCall, onRequest, HttpsError } from "firebase-functions/v2/https";
+import { assertNotBlocked } from "./accountStatus";
 import { defineSecret } from "firebase-functions/params";
 import * as admin from "firebase-admin";
 import { decryptMpToken } from "./mercadoPago";
@@ -153,6 +154,7 @@ export const createSenaPayment = onCall({ region: "us-central1", cors: true, sec
 
   const db = admin.firestore();
   const { agencyId } = await resolveAgencyAccess(uid);
+  await assertNotBlocked(uid, agencyId);
   const opRef = db.doc(`saleOperations/${saleOperationId}`);
   const opSnap = await opRef.get();
   const op = opSnap.data();

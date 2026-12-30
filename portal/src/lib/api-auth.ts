@@ -18,11 +18,25 @@ export async function requireUid(request: NextRequest): Promise<string> {
   const idToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : null;
   if (!idToken) throw new ApiAuthError("No autenticado", 401);
 
+  let uid: string;
   try {
-    const decoded = await adminAuth.verifyIdToken(idToken);
-    return decoded.uid;
+    uid = (await adminAuth.verifyIdToken(idToken)).uid;
   } catch {
     throw new ApiAuthError("Token inválido o expirado", 401);
+  }
+  await assertNotBlocked(uid);
+  return uid;
+}
+
+/**
+ * Corta si la administración bloqueó la cuenta (mismo criterio que isActive()
+ * en firestore.rules, que el Admin SDK no aplica). 423 y no 403 porque el
+ * dashboard muestra los 403 como "te falta contratar un plan".
+ */
+export async function assertNotBlocked(uid: string): Promise<void> {
+  const data = (await adminDb.doc(`users/${uid}`).get()).data();
+  if (data?.isBlocked === true && data.role !== "admin") {
+    throw new ApiAuthError("Esta cuenta está suspendida. Si creés que es un error, escribinos a matchcarsinfo@gmail.com.", 423);
   }
 }
 

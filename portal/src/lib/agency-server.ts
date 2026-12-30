@@ -10,7 +10,7 @@
 // a nadie todavía.
 import "server-only";
 
-import { ApiAuthError } from "@/lib/api-auth";
+import { ApiAuthError, assertNotBlocked } from "@/lib/api-auth";
 import { adminDb } from "@/lib/firebase-admin";
 import { AgencyRole, canAccessCRM } from "@/lib/plans";
 import { SectionKey } from "@/lib/sections";
@@ -27,6 +27,7 @@ export async function resolveMembership(uid: string): Promise<AgencyMembership> 
   const membershipSnap = await adminDb.doc(`agencyMemberships/${uid}`).get();
   if (membershipSnap.exists) {
     const data = membershipSnap.data()!;
+    await assertNotBlocked(data.agencyId); // si bloquearon a la agencia, tampoco entra su equipo
     return { agencyId: data.agencyId, role: data.role, sections: data.sections ?? null };
   }
 

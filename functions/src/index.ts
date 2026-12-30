@@ -1,4 +1,5 @@
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
+import { assertNotBlocked } from "./accountStatus";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onCall, HttpsError, onRequest } from "firebase-functions/v2/https";
 import { onObjectFinalized } from "firebase-functions/v2/storage";
@@ -1269,6 +1270,7 @@ export const startBulkImport = onCall(
     if (!jobId || typeof jobId !== "string") {
       throw new HttpsError("invalid-argument", "Falta el jobId.");
     }
+    await assertNotBlocked(uid);
 
     const userSnap = await db.doc(`users/${uid}`).get();
     const userData = userSnap.data() || {};
