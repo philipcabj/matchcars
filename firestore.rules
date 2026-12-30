@@ -294,8 +294,21 @@ service cloud.firestore {
 
     // Reglas para correos (Trigger Email Extension)
     match /mail/{mailId} {
-      allow create: if isActive();
-      allow read, update, delete: if isStaff() || (request.auth != null && resource.data.toUids[0] == request.auth.uid);
+      // Los avisos entre usuarios los manda el servidor (functions/src/eventMails.ts).
+      // Desde la app, alguien que no es del equipo solo nos puede escribir a nosotros:
+      // consulta de planes, y aviso de publicación nueva o reporte.
+      function isToUs() {
+        let mail = request.resource.data;
+        return mail.keys().hasOnly(['to', 'from', 'message', 'createdAt', 'metadata'])
+          && mail.message.keys().hasOnly(['subject', 'text', 'html'])
+          && mail.to is list && mail.to.size() == 1
+          && (mail.to[0] == 'matchcarsinfo@gmail.com' ||
+            mail.to[0] in get(/databases/$(database)/documents/config/notifications).data.adminEmails);
+      }
+      allow create: if isStaff() || (isActive() && isToUs());
+      allow read: if isStaff() || (request.auth != null && resource.data.toUids[0] == request.auth.uid);
+      // Editar un mail ya mandado lo podría reenviar a otra dirección.
+      allow update, delete: if isStaff();
     }
 
     // Leads de CRM: guardan el último mensaje y datos de contacto, así que los

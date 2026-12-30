@@ -1,4 +1,4 @@
-// Prueba firestore.rules (chats, leads, roles, bloqueos, autos y perfiles ajenos) contra el emulador, con los mismos pasos que hace la app.
+// Prueba firestore.rules (chats, leads, roles, bloqueos, autos y perfiles ajenos, mails) contra el emulador, con los mismos pasos que hace la app.
 // Uso: con el emulador de Firestore levantado con estas reglas,  node scripts/test-firestore-rules.mjs [host:puerto]
 // En Windows en español, el emulador necesita java -Duser.language=en -Duser.country=US (si no, se cuelga).
 import { initializeApp } from "firebase/app";
@@ -140,7 +140,7 @@ const escribir = {
   "contestar una oferta": () => updateDoc(doc(malo, "offers", "of1"), { status: "accepted" }),
   "crear un lead": () => setDoc(lead(malo, "ana_malo_a1"), { sellerId: "ana", buyerId: "malo", vehicleId: "a1" }),
   "dejar una reseña": () => addDoc(collection(malo, "reviews"), { reviewerId: "malo", sellerId: "ana" }),
-  "mandar un mail": () => addDoc(collection(malo, "mail"), { toUids: ["ana"] }),
+  "mandar un mail": () => addDoc(collection(malo, "mail"), { to: ["matchcarsinfo@gmail.com"], message: { subject: "x", html: "x" } }),
   "avisarle a otro": () => addDoc(collection(malo, "users", "ana", "offer_notifications"), { x: 1 }),
 };
 const armar = async (blocked, role) => {
@@ -207,6 +207,24 @@ await seed("users/beto2", person("user"));
 await ok("perfil sin calificaciones (app publicada)", () => updateDoc(user(ana, "beto2"), { sellerRating: null, sellerReviewCount: 0 }));
 await ok("sumar un reporte a una persona", () => updateDoc(user(ana, "vende"), { flags: increment(1) }));
 for (const [n, d] of Object.entries({ "el teléfono": { phone: "1" }, "la foto": { photoURL: "x" }, "el mail": { email: "x" }, "la verificación": { kycStatus: "verified" }, "el plan": { plan: "free" }, "una calificación imposible": { sellerRating: 99 }, "muchos reportes juntos": { flags: 500 } })) await no(`perfil ajeno, cambiar ${n}`, () => updateDoc(user(ana, "vende"), d));
+
+// Mails: desde la app, un usuario solo le puede escribir a MatchCars.
+await seed("config/notifications", { adminEmails: list("aviso@matchcars.app") });
+const mail = (to, extra = {}) => ({ to: [to], from: "MatchCars <noreply@matchcars.app>", message: { subject: "x", html: "x" }, createdAt: new Date(), ...extra });
+const mandar = (db, m) => addDoc(collection(db, "mail"), m);
+const NOS = "matchcarsinfo@gmail.com";
+await ok("consultar por un plan", () => mandar(ana, mail(NOS, { message: { subject: "x", text: "x", html: "x" }, metadata: { userId: "ana" } })));
+await ok("avisar una publicación nueva o un reporte", () => mandar(ana, mail("aviso@matchcars.app")));
+await ok("un moderador avisa que aprobó un auto", () => mandar(mod, mail("ana@x.com", { toUids: ["ana"] })));
+await no("sin cuenta, mandar un mail", () => mandar(anon, mail(NOS)));
+for (const [n, m] of Object.entries({
+  "a otra persona": mail("ana@x.com", { toUids: ["ana"] }), "a varios": { ...mail(NOS), to: [NOS, "ana@x.com"] }, "con copia": mail(NOS, { cc: ["ana@x.com"] }), "con copia oculta": mail(NOS, { bcc: "ana@x.com" }),
+  "por uid": mail(NOS, { toUids: ["ana"] }), "con direcciones pegadas": mail(NOS + ",ana@x.com"), "como texto suelto": { ...mail(NOS), to: NOS + ",ana@x.com" }, "con adjuntos": mail(NOS, { message: { subject: "x", html: "x", attachments: [] } }),
+})) await no(`mandar un mail ${n}`, () => mandar(beto, m));
+await seed("mail/m1", { to: list("ana@x.com"), toUids: list("ana") });
+await ok("leer un mail propio", () => getDoc(doc(ana, "mail", "m1")));
+await no("leer un mail ajeno", () => getDoc(doc(beto, "mail", "m1")));
+await no("reenviar a otro un mail recibido", () => updateDoc(doc(ana, "mail", "m1"), { to: ["beto@x.com"], "delivery.state": "RETRY" }));
 
 console.log(failed ? `\n${failed} fallas` : "\nTodo bien");
 process.exit(failed ? 1 : 0);
