@@ -541,11 +541,6 @@ export default function ProfileScreen() {
         }
         result = await ImagePicker.launchCameraAsync(options);
       } else {
-        const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (permission.status !== "granted") {
-          showAlert("Permiso denegado", "Se necesita acceso a la galería. Por favor revisá la configuración de tu dispositivo.", "error");
-          return;
-        }
         result = await ImagePicker.launchImageLibraryAsync(options);
       }
 

@@ -919,12 +919,6 @@ export default function CarDetailsScreen() {
   const handlePickImage = async (type: "cover" | "gallery") => {
     if (uploading) return;
 
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      showAlert("Permiso requerido", "Necesitamos acceso a tus fotos.", "info");
-      return;
-    }
-
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       quality: 1,
@@ -994,12 +988,6 @@ export default function CarDetailsScreen() {
     }
 
     try {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) {
-            showAlert("Permiso requerido", "Necesitamos acceso a tus videos.", "info");
-            return;
-        }
-
         const res = await ImagePicker.launchImageLibraryAsync({
             mediaTypes: ImagePicker.MediaTypeOptions.Videos,
             allowsEditing: false,

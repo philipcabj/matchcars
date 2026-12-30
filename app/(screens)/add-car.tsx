@@ -36,6 +36,7 @@ import { getDownloadURL, ref, uploadBytes, uploadBytesResumable, uploadString } 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     ActivityIndicator,
+    Alert,
     BackHandler,
     Image,
     Keyboard,
@@ -843,7 +844,7 @@ export default function AddCarScreen() {
     return ensureMaxSize(result.uri, 450_000);
   }
 
-  async function pickImageAndUpload(type: "cover" | "gallery") {
+  async function pickImageAndUpload(type: "cover" | "gallery", shot?: string) {
     if (!user) {
       showAlert("Sesión requerida", "Iniciá sesión para subir fotos.", "info");
       return;
@@ -853,20 +854,16 @@ export default function AddCarScreen() {
       showAlert("Ya están todas", "Podés cargar la portada y hasta 8 fotos más. Sacá alguna para sumar otra.", "info");
       return;
     }
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      showAlert("Permiso requerido", "Necesitamos acceso a tus fotos.", "info");
-      return;
-    }
+    // Sin pedir permiso: el selector del teléfono solo comparte lo que la persona elige.
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       quality: 1,
-      allowsMultipleSelection: type === "gallery",
-      selectionLimit: type === "gallery" ? room : 1,
+      allowsMultipleSelection: type === "gallery" && !shot,
+      selectionLimit: type === "gallery" && !shot ? room : 1,
       orderedSelection: true,
     });
     if (res.canceled) return;
-    const assets = res.assets || [];
+    const assets: PhotoAsset[] = shot ? res.assets.slice(0, 1).map((a) => ({ uri: a.uri, shot })) : res.assets || [];
     if (type === "cover") await uploadAssets(assets.slice(0, 1), "cover");
     else await addPhotos(assets);
   }
@@ -1136,12 +1133,6 @@ export default function AddCarScreen() {
     if (!canUploadVideo(plan)) {
         showAlert("Función Premium", "El video walkaround es exclusivo para usuarios PRO. Suscribite para desbloquearlo.", "info", () => router.push("/(screens)/subscribe"));
         return;
-    }
-
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      showAlert("Permiso requerido", "Necesitamos acceso a tu galería.", "info");
-      return;
     }
 
     const res = await ImagePicker.launchImageLibraryAsync({
@@ -1661,6 +1652,15 @@ export default function AddCarScreen() {
   const tile = Math.floor((Math.min(windowWidth, 560) - 32 - 36 - 20) / 3);
   const openCamera = (shot?: string) => router.push({ pathname: "/(screens)/camera-guiada", params: shot ? { shot } : {} });
 
+  const addShot = (shot: string, label: string) => {
+    if (Platform.OS === "web") return void pickImageAndUpload("gallery", shot);
+    Alert.alert(label, undefined, [
+      { text: "Elegir de mis fotos", onPress: () => pickImageAndUpload("gallery", shot) },
+      { text: "Sacar la foto", onPress: () => openCamera(shot) },
+      { text: "Cancelar", style: "cancel" },
+    ], { cancelable: true });
+  };
+
   const photoTile = (p: { key: string; uri: string; label: string; busy: boolean; progress: number; failed: boolean; onEdit: () => void; onRemove: () => void; onRetry: () => void }) => (
     <View key={p.key} style={{ width: tile, gap: 5 }}>
       <Pressable onPress={p.onEdit} disabled={p.busy} accessibilityRole="button" accessibilityLabel={`Editar foto: ${p.label}`} style={{ height: Math.round(tile * 0.75), borderRadius: 14, overflow: "hidden", backgroundColor: theme.inputBackground }}>
@@ -1713,21 +1713,21 @@ export default function AddCarScreen() {
             onEdit: () => setEditing({ type: "gallery", index: i }), onRemove: () => removeGalleryImage(i), onRetry: () => retryGalleryUpload(i),
           }))}
           {pendingShots.map((s) => (
-            <Pressable key={s.key} onPress={() => openCamera(s.key)} accessibilityRole="button" accessibilityLabel={`Sacar la foto: ${s.label}`} style={({ pressed }) => ({ width: tile, gap: 5, opacity: pressed ? 0.6 : 1 })}>
+            <Pressable key={s.key} onPress={() => addShot(s.key, s.label)} accessibilityRole="button" accessibilityLabel={`Agregar foto: ${s.label}`} style={({ pressed }) => ({ width: tile, gap: 5, opacity: pressed ? 0.6 : 1 })}>
               <View style={{ height: Math.round(tile * 0.75), borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: theme.inputBackground, borderWidth: 1, borderColor: theme.badgeBorder }}>
-                <Ionicons name="camera-outline" size={24} color={theme.textMuted} />
+                <Ionicons name="add" size={26} color={theme.textMuted} />
               </View>
               <Text numberOfLines={1} style={{ textAlign: "center", color: theme.textMuted, fontSize: 13, fontWeight: "600" }}>{s.label}</Text>
             </Pressable>
           ))}
         </View>
         <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>
-          {photoCount === 0 ? "La cámara te guía en cada toma. Podés saltear las que quieras." : "Tocá una foto para recortarla, tapar la patente o mejorarla."}
+          {photoCount === 0 ? "Usá fotos que ya tengas o sacalas ahora: la cámara te guía en cada toma. Podés saltear las que quieras." : "Tocá una foto para recortarla, tapar la patente o mejorarla."}
         </Text>
         {photoCount > 0 && (
           <>
             <View style={{ flexDirection: "row", gap: 10 }}>
-              {button("Galería", () => pickImageAndUpload("gallery"), { icon: "images-outline", secondary: true, small: true, disabled: uploading })}
+              {button("Mis fotos", () => pickImageAndUpload("gallery"), { icon: "images-outline", secondary: true, small: true, disabled: uploading })}
               {button("Cámara", () => openCamera(pendingShots[0]?.key), { icon: "camera-outline", secondary: true, small: true, disabled: uploading })}
             </View>
             {hasCover && !coverUploading && (
@@ -2057,7 +2057,7 @@ export default function AddCarScreen() {
           <View style={{ flexDirection: "row", gap: 10 }}>
             {step === 0 && photoCount === 0 ? (
               <>
-                {button("Galería", () => pickImageAndUpload("gallery"), { secondary: true })}
+                {button("Mis fotos", () => pickImageAndUpload("gallery"), { icon: "images-outline", secondary: true })}
                 {button("Abrir cámara", () => openCamera(), { icon: "camera" })}
               </>
             ) : step < 2 ? (
