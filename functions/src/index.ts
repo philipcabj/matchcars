@@ -25,6 +25,9 @@ export { weeklyAgencyDigest } from "./digest";
 // Push proactivo + contador de favoritos (functions/src/notify.ts).
 export { notifyOnVehiclePublished, sellerStalePush, maintainLikesCount } from "./notify";
 
+// Mails de avisos entre usuarios: mensajes, me gusta, ofertas, ventas y precio (functions/src/eventMails.ts).
+export { mailOnMessage, mailOnFavorite, mailOnOfferNotification, mailOnSaleAnswer, mailOnPriceDrop } from "./eventMails";
+
 // Mail "tu portal está activo" al pasar de gratis a pago (functions/src/portalWelcome.ts).
 export { sendPortalWelcomeEmail } from "./portalWelcome";
 
