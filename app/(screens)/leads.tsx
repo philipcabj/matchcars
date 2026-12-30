@@ -1,27 +1,67 @@
 import { Header } from "@/components/Header";
 import { OfferCard } from "@/components/OfferCard";
-import { WebContainer } from "@/components/WebContainer";
+import { EmptyState, LoginPrompt } from "@/components/ui/EmptyState";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { Text } from "@/components/ui/Text";
+import { cardElevation } from "@/config/theme";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
+import { cdnImage } from "@/lib/cloudinary";
 import { db } from "@/lib/firebase";
+import { money } from "@/lib/money";
+import { toPerson } from "@/lib/person";
+import { waNumber } from "@/lib/phone";
 import { canAccessCRM } from "@/lib/planChecks";
-import { sendNotificationEmail } from "@/lib/mail";
-import { Lead, LeadStatus, Offer, OfferSummary } from "@/types/commerce";
-import { formatTimeAgo } from "@/utils/dateUtils";
+import { shareProfile } from "@/lib/share";
+import { toMs, whenLabel } from "@/lib/when";
+import { Lead, LeadStatus, Offer } from "@/types/commerce";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
 import { useRouter } from "expo-router";
-import { addDoc, collection, doc, increment, onSnapshot, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
-import React, { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Linking, Platform, Share, Text, TouchableOpacity, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { addDoc, collection, doc, onSnapshot, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, FlatList, Linking, Modal, Pressable, ScrollView, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+
+type LeadDoc = Lead & { id: string };
+
+const STATUS_ORDER: LeadStatus[] = ["new", "contacted", "negotiation", "won", "lost"];
+const STATUS: Record<LeadStatus, { one: string; many: string; hint: string; icon: keyof typeof Ionicons.glyphMap }> = {
+  new: { one: "Nueva", many: "Nuevas", hint: "", icon: "sparkles-outline" },
+  contacted: { one: "Contactada", many: "Contactadas", hint: "Ya le respondiste.", icon: "chatbubble-outline" },
+  negotiation: { one: "En negociación", many: "En negociación", hint: "Están hablando del precio o de la entrega.", icon: "swap-horizontal-outline" },
+  won: { one: "Vendida", many: "Vendidas", hint: "Cerraron la venta.", icon: "checkmark-circle-outline" },
+  lost: { one: "Perdida", many: "Perdidas", hint: "No siguió adelante. No se puede volver a abrir.", icon: "close-circle-outline" },
+};
+const NEXT: Record<LeadStatus, LeadStatus[]> = {
+  new: ["contacted", "negotiation", "won", "lost"],
+  contacted: ["negotiation", "won", "lost"],
+  negotiation: ["won", "lost"],
+  won: [],
+  lost: [],
+};
+
+const statusOf = (lead: Lead): LeadStatus => lead.status || "new";
+const leadName = (lead: Lead) => lead.manualContact?.name || `${lead.buyerSnapshot?.firstName ?? ""} ${lead.buyerSnapshot?.lastName ?? ""}`.trim() || "Comprador";
+const leadCar = (lead: Lead) => {
+  const v = lead.vehicleSnapshot;
+  return [v?.brand, v?.model, v?.year].filter(Boolean).join(" ") || "Consulta general";
+};
+const daysBetween = (from: any, to: any) => (toMs(from) && toMs(to) ? Math.max(0, Math.round((toMs(to) - toMs(from)) / 86400000)) : 0);
 
 export default function LeadsScreen() {
   const { theme } = useTheme();
   const { user, profile } = useAuth();
   const router = useRouter();
-  const [leads, setLeads] = useState<(Lead & { id: string })[]>([]);
+  const insets = useSafeAreaInsets();
+  const [leads, setLeads] = useState<LeadDoc[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [statusFilter, setStatusFilter] = useState<LeadStatus | "all">("all");
+  const [sheet, setSheet] = useState<{ lead: LeadDoc; mode: "status" | "contact" } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     if (!user?.uid) {
@@ -51,218 +91,61 @@ export default function LeadsScreen() {
         setLeads(arr);
         setLoading(false);
       },
-      () => setLoading(false)
+      () => { setFailed(true); setLoading(false); }
     );
     return () => unsub();
   }, [user?.uid]);
 
-  if (!user) {
-    return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-        <Header />
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
-          <Text style={{ color: theme.text, fontSize: 16, textAlign: "center" }}>
-            Para ver tus leads, iniciá sesión o registrate.
-          </Text>
-        </View>
-      </SafeAreaView>
-    );
-  }
+  const title = (
+    <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>
+      Tus <Text style={{ color: theme.accent, fontWeight: "800" }}>consultas</Text>.
+    </Text>
+  );
+  const screen = (content: React.ReactNode) => (
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions />
+      {content}
+    </SafeAreaView>
+  );
 
-  const isDealer = !!profile?.plan && profile.plan.includes("pro_dealer");
-  // El CRM (esta pantalla entera: ver/gestionar leads, ofertas, marcar
-  // vendido) es una feature de plan desde Pro Plus — antes esto solo
-  // gateaba el header con KPIs de acá abajo, así que cualquier usuario
-  // (incluso free) con un lead propio podía ver y operar todo sin
-  // restricción si llegaba a esta pantalla. Mismo gap que se encontró y
-  // arregló en el portal — se cierra acá también.
-  const hasCRM = !!profile?.plan && canAccessCRM(profile.plan);
+  if (!user) return screen(<LoginPrompt icon="chatbubbles-outline" title="Tus consultas" text="Iniciá sesión para ver quién te escribió por tus autos." />);
+  if (!profile) return screen(<ActivityIndicator color={theme.accent} style={{ flex: 1 }} />);
+  // Ver y gestionar las consultas es del plan Pro Plus en adelante: se corta la
+  // pantalla entera, porque también se llega por link directo.
+  if (!canAccessCRM(profile.plan)) return screen(
+    <EmptyState icon="lock-closed-outline" title="Seguí cada consulta" text="Ver tus consultas ordenadas por estado está incluido desde el plan Pro Plus. Los mensajes los seguís respondiendo gratis desde Mensajes." action={{ label: "Ver planes", onPress: () => router.push("/(screens)/subscribe" as any) }} secondary={{ label: "Ir a Mensajes", onPress: () => router.push("/(tabs)/messages") }} />
+  );
 
-  if (!hasCRM) {
-    return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-        <Header title="Leads" showBack />
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-          <Ionicons name="lock-closed-outline" size={40} color={theme.textMuted} style={{ marginBottom: 12, opacity: 0.6 }} />
-          <Text style={{ color: theme.text, fontSize: 16, fontWeight: "700", textAlign: "center", marginBottom: 6 }}>
-            Función exclusiva de planes pagos
-          </Text>
-          <Text style={{ color: theme.textMuted, fontSize: 13, textAlign: "center", lineHeight: 20 }}>
-            El CRM de Leads está disponible desde el plan Pro Plus.
-          </Text>
-          <TouchableOpacity
-            onPress={() => router.push("/(screens)/subscribe" as any)}
-            style={{ marginTop: 16, backgroundColor: theme.accent, paddingHorizontal: 20, paddingVertical: 10, borderRadius: 999 }}
-          >
-            <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>Ver planes</Text>
-          </TouchableOpacity>
-        </View>
-      </SafeAreaView>
-    );
-  }
+  const open = (url: string) => Linking.openURL(url).catch(() => setError("No se pudo abrir desde este teléfono."));
 
-  const statusOrder: LeadStatus[] = ["new", "contacted", "negotiation", "won", "lost"];
-
-  const statusPalette: Record<
-    LeadStatus,
-    { bg: string; color: string }
-  > = {
-    new: { bg: "#DBEAFE", color: "#1D4ED8" },
-    contacted: { bg: "#FEF3C7", color: "#92400E" },
-    negotiation: { bg: "#ECFEFF", color: "#0E7490" },
-    won: { bg: "#DCFCE7", color: "#166534" },
-    lost: { bg: "#FEE2E2", color: "#991B1B" },
+  // Las que llegan por la web o se cargan en el portal no tienen cuenta ni chat: se muestra el contacto.
+  const openLead = (lead: LeadDoc) => {
+    if (lead.buyerId) {
+      return router.push({ pathname: "/(screens)/chat/[uid]", params: { uid: lead.buyerId, conversationId: lead.conversationId, vehicleId: lead.vehicleId } });
+    }
+    setError("");
+    setSheet({ lead, mode: "contact" });
   };
 
-  const statusLabels: Record<LeadStatus, string> = {
-    new: "Nuevo",
-    contacted: "Contactado",
-    negotiation: "En negociación",
-    won: "Vendido",
-    lost: "Perdido",
-  };
-
-  const getDiffInDays = (from: any, to: any) => {
-    if (!from || !to) return null;
+  const changeStatus = async (lead: LeadDoc, next: LeadStatus) => {
+    // La venta con un comprador de la app se registra desde Mis autos, que pide el precio y le avisa.
+    if (next === "won" && lead.buyerId && lead.vehicleId) {
+      setSheet(null);
+      return router.push({ pathname: "/(tabs)/mycars", params: { saleVehicleId: lead.vehicleId, saleBuyerId: lead.buyerId, leadId: lead.id } } as any);
+    }
+    setSaving(true);
+    setError("");
     try {
-      const fromDate = from.toDate ? from.toDate() : new Date(from);
-      const toDate = to.toDate ? to.toDate() : new Date(to);
-      const diffMs = toDate.getTime() - fromDate.getTime();
-      if (!isFinite(diffMs) || diffMs <= 0) return null;
-      const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
-      return diffDays;
-    } catch {
-      return null;
-    }
-  };
-
-  const filteredLeads = useMemo(() => {
-    if (statusFilter === "all") return leads;
-    return leads.filter((l) => l.status === statusFilter);
-  }, [leads, statusFilter]);
-
-  const dealerStats = useMemo(() => {
-    const total = leads.length;
-    const newCount = leads.filter((l) => l.status === "new").length;
-    const negotiationCount = leads.filter((l) => l.status === "negotiation").length;
-    const wonCount = leads.filter((l) => l.status === "won").length;
-    const wonWithPrice = leads.filter((l) => l.status === "won" && l.dealPrice);
-    const arsTotal = wonWithPrice
-      .filter((l) => (l.dealCurrency || "ARS") !== "USD")
-      .reduce((s, l) => s + (l.dealPrice || 0), 0);
-    const usdTotal = wonWithPrice
-      .filter((l) => l.dealCurrency === "USD")
-      .reduce((s, l) => s + (l.dealPrice || 0), 0);
-    const conversionRate = total > 0 ? Math.round((wonCount / total) * 100) : 0;
-    return { total, newCount, negotiationCount, wonCount, arsTotal, usdTotal, conversionRate };
-  }, [leads]);
-
-  const handleCycleStatus = async (lead: Lead & { id: string }) => {
-    const current = (lead.status || "new") as LeadStatus;
-    if (current === "won" || current === "lost" || current === "negotiation") {
-      return;
-    }
-    const idx = current === "new" ? 0 : 1;
-    const nextStatus: LeadStatus = idx === 0 ? "contacted" : "negotiation";
-    const ref = doc(db, "leads", lead.id);
-    const now = serverTimestamp();
-    const updates: any = { status: nextStatus };
-    if (nextStatus === "contacted" && !lead.contactedAt) {
-      updates.contactedAt = now;
-    } else if (nextStatus === "negotiation" && !lead.negotiationAt) {
-      updates.negotiationAt = now;
-    }
-    await updateDoc(ref, updates);
-  };
-
-  const safeCycleStatus = async (lead: Lead & { id: string }) => {
-    try {
-      await handleCycleStatus(lead);
+      const stamp = `${next}At` as "contactedAt" | "negotiationAt" | "wonAt" | "lostAt";
+      await updateDoc(doc(db, "leads", lead.id), { status: next, ...(lead[stamp] ? {} : { [stamp]: serverTimestamp() }) });
+      setSheet(null);
     } catch (e) {
-      console.error("Error updating lead status", e);
-      Alert.alert("Error", "No se pudo cambiar el estado. Intentá de nuevo.");
+      console.error("[consultas] estado", e);
+      setError("No se pudo guardar. Revisá tu conexión y probá de nuevo.");
+    } finally {
+      setSaving(false);
     }
-  };
-
-  const markLeadAsLost = async (lead: Lead & { id: string }) => {
-    const ref = doc(db, "leads", lead.id);
-    const now = serverTimestamp();
-    const updates: any = { status: "lost" };
-    if (!lead.lostAt) {
-      updates.lostAt = now;
-    }
-    await updateDoc(ref, updates);
-  };
-
-  const safeMarkLeadAsLost = async (lead: Lead & { id: string }) => {
-    try {
-      await markLeadAsLost(lead);
-    } catch (e) {
-      console.error("Error updating lead status", e);
-      Alert.alert("Error", "No se pudo cambiar el estado. Intentá de nuevo.");
-    }
-  };
-
-  const markLeadWonFromSale = async (payload: {
-    leadId: string;
-    finalPrice?: number;
-    currency?: string;
-  }) => {
-    const ref = doc(db, "leads", payload.leadId);
-    const now = serverTimestamp();
-    const updates: any = {
-      status: "won",
-    };
-    if (typeof payload.finalPrice === "number" && payload.finalPrice > 0) {
-      updates.dealPrice = payload.finalPrice;
-    }
-    if (payload.currency) {
-      updates.dealCurrency = payload.currency;
-    }
-    updates.wonAt = now;
-    await updateDoc(ref, updates);
-  };
-
-  const confirmCycleStatus = (lead: Lead & { id: string }) => {
-    const current = (lead.status || "new") as LeadStatus;
-    if (current === "won" || current === "lost") {
-      Alert.alert("Lead cerrado", "Este lead ya está cerrado como vendido o perdido.");
-      return;
-    }
-    if (current === "negotiation") {
-      Alert.alert("Cerrar lead", "¿Cómo terminó este lead?", [
-        { text: "Cancelar", style: "cancel" },
-        { text: "Perdido", onPress: () => safeMarkLeadAsLost(lead) },
-        {
-          text: "Vendido",
-          onPress: () => {
-            if (lead.vehicleId && lead.buyerId) {
-              router.push({
-                pathname: "/(tabs)/mycars",
-                params: {
-                  saleVehicleId: lead.vehicleId,
-                  saleBuyerId: lead.buyerId,
-                  leadId: lead.id,
-                },
-              } as any);
-            } else {
-              Alert.alert(
-                "Falta información",
-                "No se pudo identificar el vehículo o el comprador para esta venta."
-              );
-            }
-          },
-        },
-      ]);
-      return;
-    }
-    const next: LeadStatus = current === "new" ? "contacted" : "negotiation";
-    const currentLabel = statusLabels[current];
-    const nextLabel = statusLabels[next];
-    Alert.alert("Cambiar estado del lead", `¿Querés cambiar de "${currentLabel}" a "${nextLabel}"?`, [
-      { text: "Cancelar", style: "cancel" },
-      { text: "Confirmar", onPress: () => safeCycleStatus(lead) },
-    ]);
   };
 
   const handleOfferActionInLead = async (
@@ -288,7 +171,7 @@ export default function LeadsScreen() {
       const msgText = `Oferta aceptada: ${acceptedCurrency} ${Number(acceptedAmount).toLocaleString("es-AR")}`;
       const convId = lead.conversationId;
       await addDoc(collection(db, "conversations", convId, "messages"), { senderId: user!.uid, text: msgText, createdAt: now });
-      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user!.uid, updatedAt: now });
+      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user!.uid, updatedAt: now, readBy: [user!.uid], deletedBy: [] });
       // Notify buyer
       addDoc(collection(db, "users", lead.buyerId, "offer_notifications"), {
         type: "offer_accepted",
@@ -304,25 +187,13 @@ export default function LeadsScreen() {
         read: false,
         createdAt: now,
       }).catch(() => {});
-
-      {
-        const carModel = `${lead.vehicleSnapshot?.brand ?? ""} ${lead.vehicleSnapshot?.model ?? ""}`.trim();
-        const amountText = `${acceptedCurrency} ${Number(acceptedAmount).toLocaleString("es-AR")}`;
-        sendNotificationEmail("offer_accepted", {
-          recipientUid: lead.buyerId,
-          senderName: "MatchCars",
-          subject: `¡Tu oferta por ${carModel} fue aceptada!`,
-          carModel,
-          amount: amountText,
-        }).catch(() => {});
-      }
     } else if (action === "reject") {
       await updateDoc(offerRef, { status: "rejected", resolvedAt: now, updatedAt: now });
       await updateDoc(leadRef, { "offer.status": "rejected" });
       const msgText = "Oferta rechazada";
       const convId = lead.conversationId;
       await addDoc(collection(db, "conversations", convId, "messages"), { senderId: user!.uid, text: msgText, createdAt: now });
-      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user!.uid, updatedAt: now });
+      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user!.uid, updatedAt: now, readBy: [user!.uid], deletedBy: [] });
     } else if (action === "counter" && counterData) {
       await updateDoc(offerRef, {
         status: "countered", counterAmount: counterData.amount, counterCurrency: counterData.currency,
@@ -336,7 +207,7 @@ export default function LeadsScreen() {
       const msgText = `Contraoferta: ${counterData.currency} ${Number(counterData.amount).toLocaleString("es-AR")}`;
       const convId = lead.conversationId;
       await addDoc(collection(db, "conversations", convId, "messages"), { senderId: user!.uid, text: msgText, createdAt: now });
-      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user!.uid, updatedAt: now });
+      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user!.uid, updatedAt: now, readBy: [user!.uid], deletedBy: [] });
       // Notify buyer
       addDoc(collection(db, "users", lead.buyerId, "offer_notifications"), {
         type: "counter_received",
@@ -352,569 +223,182 @@ export default function LeadsScreen() {
         read: false,
         createdAt: now,
       }).catch(() => {});
-
-      {
-        const carModel = `${lead.vehicleSnapshot?.brand ?? ""} ${lead.vehicleSnapshot?.model ?? ""}`.trim();
-        const amountText = `${counterData.currency} ${Number(counterData.amount).toLocaleString("es-AR")}`;
-        sendNotificationEmail("counter_received", {
-          recipientUid: lead.buyerId,
-          senderName: (profile?.firstName && profile?.lastName) ? `${profile.firstName} ${profile.lastName}`.trim() : (profile?.firstName || "El vendedor"),
-          subject: `Te hicieron una contraoferta por ${carModel}`,
-          carModel,
-          amount: amountText,
-        }).catch(() => {});
-      }
     }
   };
 
-  const renderStatus = (status: Lead["status"]) => {
-    const s = (status || "new") as LeadStatus;
-    const label = statusLabels[s];
-    const palette = statusPalette[s];
-    return (
-      <View
-        style={{
-          alignSelf: "flex-start",
-          paddingHorizontal: 8,
-          paddingVertical: 2,
-          borderRadius: 999,
-          backgroundColor: palette.bg,
-        }}
-      >
-        <Text style={{ color: palette.color, fontSize: 11, fontWeight: "600" }}>{label}</Text>
-      </View>
-    );
-  };
+  const card = { ...cardElevation, backgroundColor: theme.card, borderRadius: 24, padding: 16, gap: 12 };
+  const countOf = (key: LeadStatus | "all") => (key === "all" ? leads.length : leads.filter((l) => statusOf(l) === key).length);
+  const shown = statusFilter === "all" ? leads : leads.filter((l) => statusOf(l) === statusFilter);
+  const won = leads.filter((l) => l.status === "won");
+  const wonTotal = (usd: boolean) => won.filter((l) => (l.dealCurrency === "USD") === usd).reduce((sum, l) => sum + (Number(l.dealPrice) || 0), 0);
+  const totals = [wonTotal(false) && money(wonTotal(false), "ARS"), wonTotal(true) && money(wonTotal(true), "USD")].filter(Boolean).join(" y ");
 
-  // Lead entrante sin cuenta en la app: cargado a mano en el portal o vía el
-  // formulario "Consultar" de la web (source "web"). No hay chat ni perfil —
-  // al tocarlo se muestran los datos de contacto para responder directo.
-  const openManualLead = (item: Lead & { id: string }) => {
-    const mc = item.manualContact;
-    if (!mc) return;
-    const bits = [mc.phone && `Tel: ${mc.phone}`, mc.email && `Email: ${mc.email}`].filter(Boolean).join("\n");
-    const body = `${mc.notes || item.lastMessage || ""}\n\n${bits}`.trim();
-    const actions: any[] = [];
-    if (mc.phone) {
-      const digits = mc.phone.replace(/\D/g, "");
-      actions.push({ text: "WhatsApp", onPress: () => Linking.openURL(`https://wa.me/${digits}`).catch(() => {}) });
-      actions.push({ text: "Llamar", onPress: () => Linking.openURL(`tel:${mc.phone}`).catch(() => {}) });
-    }
-    if (mc.email) {
-      actions.push({ text: "Email", onPress: () => Linking.openURL(`mailto:${mc.email}`).catch(() => {}) });
-    }
-    actions.push({ text: "Cerrar", style: "cancel" });
-    Alert.alert(`${mc.name}${item.source === "web" ? " · consulta web" : ""}`, body || "Sin mensaje.", actions);
-  };
-
-  const renderItem = ({ item }: { item: Lead & { id: string } }) => {
-    const veh = item.vehicleSnapshot;
-    const title =
-      veh?.brand || veh?.model
-        ? `${veh?.brand ?? ""} ${veh?.model ?? ""} ${veh?.year ?? ""}`.trim()
-        : "Consulta general";
-    const buyer = item.buyerSnapshot;
-    const isManual = !item.buyerId && !!item.manualContact;
-    const buyerName =
-      item.manualContact?.name ||
-      (buyer?.firstName || buyer?.lastName
-        ? `${buyer?.firstName ?? ""} ${buyer?.lastName ?? ""}`.trim()
-        : "Comprador");
-    const buyerInitials = buyer?.initials || buyerName.slice(0, 2).toUpperCase();
-    const buyerAvatarColor = buyer?.avatarColor || theme.accent;
-    const hasUnread = item.unreadCount > 0;
-    const basePrice = item.vehicleSnapshot?.price ?? item.estimatedValue;
-    const priceCurrency = item.vehicleSnapshot?.currency || item.currency;
-    const dealPrice = item.dealPrice;
-    const dealCurrency = item.dealCurrency || priceCurrency;
-    const lastMessagePreview = item.lastMessage || "";
-    const lastActivityLabel = item.lastMessageAt ? formatTimeAgo(item.lastMessageAt) : "";
-    const currentIndex = statusOrder.indexOf(item.status || "new");
-    const createdAt = (item as any).createdAt;
-    const contactedAt = (item as any).contactedAt;
-    const negotiationAt = item.negotiationAt;
-    const wonAt = item.wonAt;
-    const lostAt = item.lostAt;
-    return (
-      <TouchableOpacity
-        onPress={() =>
-          isManual
-            ? openManualLead(item)
-            : router.push({
-                pathname: "/(screens)/chat/[uid]",
-                params: { uid: item.buyerId, conversationId: item.conversationId, vehicleId: item.vehicleId },
-              })
-        }
-        style={{
-          padding: 12,
-          borderBottomWidth: 1,
-          borderBottomColor: theme.background,
-          backgroundColor: theme.card,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 12,
-        }}
-      >
-        <TouchableOpacity
-          onPress={() =>
-            isManual ? openManualLead(item) : router.push(`/(screens)/user-profile/${item.buyerId}` as any)
-          }
-          activeOpacity={0.8}
-        >
-          <View
-            style={{
-              width: 40,
-              height: 40,
-              borderRadius: 20,
-              backgroundColor: buyerAvatarColor,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 14 }}>{buyerInitials}</Text>
-          </View>
-        </TouchableOpacity>
-        <View style={{ flex: 1 }}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
-            <Text
-              style={{
-                color: theme.text,
-                fontWeight: "700",
-                fontSize: 14,
-                flex: 1,
-                marginRight: 8,
-              }}
-              numberOfLines={1}
-            >
-              {title}
-            </Text>
-            {lastActivityLabel !== "" && (
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                {lastActivityLabel}
-              </Text>
-            )}
-          </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 4 }}>
-            <Text style={{ color: theme.textMuted, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>
-              {buyerName}
-            </Text>
-            {item.source === "web" && (
-              <View style={{ backgroundColor: theme.accent + "22", borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1 }}>
-                <Text style={{ color: theme.accent, fontSize: 10, fontWeight: "700" }}>WEB</Text>
-              </View>
-            )}
-          </View>
-          {item.status === "won" && dealPrice && dealCurrency && (
-            <>
-              <Text
-                style={{
-                  color: theme.accent,
-                  fontSize: 12,
-                  fontWeight: "600",
-                  marginBottom: 0,
-                }}
-                numberOfLines={1}
-              >
-                Cierre: {dealCurrency} {Number(dealPrice).toLocaleString("es-AR")}
-              </Text>
-              {basePrice && priceCurrency && (
-                <Text
-                  style={{
-                    color: theme.textMuted,
-                    fontSize: 11,
-                    marginBottom: 2,
-                  }}
-                  numberOfLines={1}
-                >
-                  Publicado: {priceCurrency} {Number(basePrice).toLocaleString("es-AR")}
-                </Text>
-              )}
-            </>
-          )}
-          {item.status !== "won" && basePrice && priceCurrency && (
-            <Text
-              style={{
-                color: theme.accent,
-                fontSize: 12,
-                fontWeight: "600",
-                marginBottom: 2,
-              }}
-              numberOfLines={1}
-            >
-              {priceCurrency} {Number(basePrice).toLocaleString("es-AR")}
-            </Text>
-          )}
-          {!!lastMessagePreview && (
-            <Text
-              style={{
-                color: hasUnread ? theme.text : theme.textMuted,
-                fontSize: 12,
-                marginBottom: 4,
-              }}
-              numberOfLines={1}
-            >
-              {lastMessagePreview}
-            </Text>
-          )}
-          <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 4, marginTop: 2 }}>
-            {statusOrder.map((st, index) => {
-              const reached = index <= currentIndex;
-              const isCurrent = index === currentIndex;
-              const palette = statusPalette[st];
-              const baseCircleSize = 7;
-              const isTerminal = st === "won" || st === "lost";
-              const showAsActiveTerminal = isTerminal && item.status === st;
-              return (
-                <View key={st} style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
-                  {showAsActiveTerminal ? (
-                    <View
-                      style={{
-                        width: baseCircleSize + 6,
-                        height: baseCircleSize + 6,
-                        borderRadius: (baseCircleSize + 6) / 2,
-                        backgroundColor: palette.bg,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderWidth: 1,
-                        borderColor: palette.color,
-                      }}
-                    >
-                      <Ionicons
-                        name="flag-outline"
-                        size={10}
-                        color={palette.color}
-                      />
-                    </View>
-                  ) : (
-                    <View
-                      style={[
-                        {
-                          width: baseCircleSize,
-                          height: baseCircleSize,
-                          borderRadius: baseCircleSize / 2,
-                          backgroundColor: reached ? palette.bg : theme.background,
-                          borderWidth: 1,
-                          borderColor: reached ? palette.color : palette.bg,
-                        },
-                        isCurrent ? { transform: [{ scale: 1.25 }] } : null,
-                      ]}
-                    />
-                  )}
-                  {index < statusOrder.length - 1 && (
-                    <View
-                      style={{
-                        flex: 1,
-                        height: 2,
-                        backgroundColor:
-                          index < currentIndex && !isTerminal
-                            ? palette.color
-                            : theme.likeBoxBackground,
-                        marginHorizontal: 2,
-                      }}
-                    />
-                  )}
-                </View>
-              );
-            })}
-          </View>
-          {(() => {
-            let label: string | null = null;
-            if (item.status === "won") {
-              const dTotal = getDiffInDays(createdAt, wonAt);
-              if (dTotal !== null) label = `Vendido en ${dTotal} días`;
-            } else if (item.status === "lost") {
-              const dTotal = getDiffInDays(createdAt, lostAt);
-              if (dTotal !== null) label = `Perdido en ${dTotal} días`;
-            } else if (item.status === "negotiation") {
-              const dToNegotiation = getDiffInDays(createdAt, negotiationAt);
-              if (dToNegotiation !== null) label = `En negociación hace ${dToNegotiation} días`;
-            }
-            if (!label) return null;
-            return (
-              <Text
-                style={{
-                  color: theme.textMuted,
-                  fontSize: 11,
-                  marginBottom: 2,
-                  flexShrink: 1,
-                }}
-                numberOfLines={1}
-                ellipsizeMode="tail"
-              >
-                {label}
-              </Text>
-            );
-          })()}
-          {/* Offer card (seller view) */}
-          {item.offer && (item.offer.status === "pending" || item.offer.status === "countered") && (
-            <View style={{ marginBottom: 8 }}>
-              <OfferCard
-                offer={{ ...item.offer, leadId: item.id, conversationId: item.conversationId, vehicleId: item.vehicleId, sellerId: item.sellerId, buyerId: item.buyerId, updatedAt: null } as Offer & { id: string }}
-                viewerRole="seller"
-                onAccept={() => handleOfferActionInLead(item, "accept")}
-                onReject={() => handleOfferActionInLead(item, "reject")}
-                onCounter={(amount, currency, note) => handleOfferActionInLead(item, "counter", { amount, currency, note })}
-              />
-            </View>
-          )}
-          {item.offer && (item.offer.status === "pending" || item.offer.status === "countered") && (
-            <View style={{ backgroundColor: "#F59E0B22", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, alignSelf: "flex-start", marginBottom: 6 }}>
-              <Text style={{ color: "#B45309", fontSize: 11, fontWeight: "700" }}>
-                {item.offer.status === "countered" ? "CONTRAOFERTA ENVIADA" : "OFERTA PENDIENTE"}
-              </Text>
-            </View>
-          )}
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            {renderStatus(item.status)}
-            <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <TouchableOpacity
-                onPress={() => confirmCycleStatus(item)}
-                activeOpacity={0.8}
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 4,
-                  borderRadius: 999,
-                  borderWidth: 1,
-                  borderColor: theme.border,
-                  marginRight: hasUnread ? 8 : 0,
-                  backgroundColor: theme.background,
-                }}
-              >
-                <Text style={{ color: theme.text, fontSize: 11, fontWeight: "600" }}>Cambiar estado</Text>
-              </TouchableOpacity>
-              {hasUnread && (
-                <View
-                  style={{
-                    paddingHorizontal: 8,
-                    paddingVertical: 2,
-                    borderRadius: 999,
-                    backgroundColor: theme.accent,
-                  }}
-                >
-                  <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "700" }}>
-                    {item.unreadCount} sin leer
-                  </Text>
-                </View>
-              )}
-            </View>
-          </View>
-        </View>
-      </TouchableOpacity>
-    );
-  };
-
-  const content = (
-    <>
-      <Header title="Leads" showBack />
-      <View style={{ flex: 1 }}>
-        {hasCRM && (
-          <View style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 8 }}>
-            {/* Title + Share */}
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-              <View>
-                <Text style={{ color: theme.text, fontWeight: "700", fontSize: 16 }}>{isDealer ? "CRM de Agencia" : "Mis consultas"}</Text>
-                <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>
-                  Organizá las consultas por tus autos.
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() =>
-                  Share.share({
-                    message: `Mirá mi catálogo de autos en MatchCars: https://matchcars.app/user-profile/${user.uid}`,
-                    url: `https://matchcars.app/user-profile/${user.uid}`,
-                  })
-                }
-                style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: theme.inputBackground, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: theme.border }}
-              >
-                <Ionicons name="share-outline" size={16} color={theme.accent} />
-                <Text style={{ color: theme.accent, fontSize: 13, fontWeight: "700" }}>Compartir catálogo</Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* KPI Cards */}
-            {leads.length > 0 && (
-              <>
-                <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
-                  <View style={{ flex: 1, backgroundColor: theme.card, borderRadius: 10, padding: 10, borderWidth: 1, borderColor: theme.border }}>
-                    <Text style={{ color: theme.text, fontSize: 20, fontWeight: "800" }}>{dealerStats.total}</Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>Total</Text>
-                  </View>
-                  <View style={{ flex: 1, backgroundColor: "#DBEAFE", borderRadius: 10, padding: 10 }}>
-                    <Text style={{ color: "#1D4ED8", fontSize: 20, fontWeight: "800" }}>{dealerStats.newCount}</Text>
-                    <Text style={{ color: "#1D4ED8", fontSize: 11 }}>Nuevos</Text>
-                  </View>
-                  <View style={{ flex: 1, backgroundColor: "#ECFEFF", borderRadius: 10, padding: 10 }}>
-                    <Text style={{ color: "#0E7490", fontSize: 20, fontWeight: "800" }}>{dealerStats.negotiationCount}</Text>
-                    <Text style={{ color: "#0E7490", fontSize: 11 }}>Negociando</Text>
-                  </View>
-                  <View style={{ flex: 1, backgroundColor: "#DCFCE7", borderRadius: 10, padding: 10 }}>
-                    <Text style={{ color: "#166534", fontSize: 20, fontWeight: "800" }}>{dealerStats.wonCount}</Text>
-                    <Text style={{ color: "#166534", fontSize: 11 }}>Vendidos</Text>
-                  </View>
-                </View>
-
-                {/* Revenue + Conversion */}
-                <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: theme.card, borderRadius: 10, padding: 10, borderWidth: 1, borderColor: theme.border, gap: 8 }}>
-                  <Ionicons name="trending-up-outline" size={18} color={theme.accent} />
-                  <View style={{ flex: 1 }}>
-                    {dealerStats.arsTotal > 0 && (
-                      <Text style={{ color: theme.text, fontSize: 12, fontWeight: "700" }}>
-                        ARS {dealerStats.arsTotal.toLocaleString("es-AR")}
-                      </Text>
-                    )}
-                    {dealerStats.usdTotal > 0 && (
-                      <Text style={{ color: theme.text, fontSize: 12, fontWeight: "700" }}>
-                        USD {dealerStats.usdTotal.toLocaleString("es-AR")}
-                      </Text>
-                    )}
-                    {dealerStats.arsTotal === 0 && dealerStats.usdTotal === 0 && (
-                      <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                        Ingresos: registrá el precio al marcar como Vendido
-                      </Text>
-                    )}
-                  </View>
-                  <View style={{ alignItems: "flex-end" }}>
-                    <Text style={{ color: theme.text, fontSize: 18, fontWeight: "800" }}>{dealerStats.conversionRate}%</Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 10 }}>conversión</Text>
-                  </View>
-                </View>
-              </>
-            )}
-          </View>
-        )}
-        {loading ? (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-            <ActivityIndicator color={theme.accent} />
-          </View>
-        ) : leads.length === 0 ? (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 }}>
-            <Ionicons
-              name="people-circle-outline"
-              size={64}
-              color={theme.textMuted}
-              style={{ marginBottom: 12, opacity: 0.5 }}
-            />
-            <Text
-              style={{
-                color: theme.text,
-                fontSize: 18,
-                fontWeight: "600",
-                marginBottom: 6,
-                textAlign: "center",
-              }}
-            >
-              Todavía no tenés leads
-            </Text>
-            <Text
-              style={{
-                color: theme.textMuted,
-                fontSize: 13,
-                textAlign: "center",
-                lineHeight: 20,
-              }}
-            >
-              Cuando los compradores te escriban por tus publicaciones, vas a ver las oportunidades acá.
-            </Text>
-          </View>
-        ) : (
-          <>
-            <View style={{ paddingHorizontal: 12, paddingBottom: 8 }}>
-              <View
-                style={{
-                  borderRadius: 12,
-                  paddingHorizontal: 12,
-                  paddingVertical: 8,
-                  backgroundColor: theme.inputBackground,
-                }}
-              >
-                <Text
-                  style={{
-                    color: theme.textMuted,
-                    fontSize: 11,
-                    marginBottom: 6,
-                  }}
-                >
-                  Filtrar por estado
-                </Text>
-                {(() => {
-                  const defs: { key: "all" | LeadStatus; label: string }[] = [
-                    { key: "all", label: "Todos" },
-                    { key: "new", label: "Nuevos" },
-                    { key: "contacted", label: "Contactados" },
-                    { key: "negotiation", label: "En negociación" },
-                    { key: "won", label: "Vendidos" },
-                    { key: "lost", label: "Perdidos" },
-                  ];
-                  return (
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        flexWrap: "wrap",
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      {defs.map((f) => {
-                        const active = statusFilter === f.key;
-                        const palette =
-                          f.key === "all"
-                            ? { bg: theme.background, color: theme.text }
-                            : statusPalette[f.key as LeadStatus];
-                        return (
-                          <TouchableOpacity
-                            key={f.key}
-                            onPress={() => setStatusFilter(f.key as any)}
-                            style={{
-                              width: "48%",
-                              paddingHorizontal: 10,
-                              paddingVertical: 8,
-                              borderRadius: 999,
-                              marginBottom: 8,
-                              alignItems: "center",
-                              backgroundColor: active ? palette.bg : theme.background,
-                              borderWidth: active ? 0 : 1,
-                              borderColor: palette.bg,
-                            }}
-                          >
-                            <Text
-                              style={{
-                                color: active ? palette.color : theme.text,
-                                fontSize: 12,
-                                fontWeight: active ? "700" : "500",
-                              }}
-                            >
-                              {f.label}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  );
-                })()}
-              </View>
-            </View>
-          <FlatList
-            data={filteredLeads}
-            keyExtractor={(item) => item.id}
-            renderItem={renderItem}
-            contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 16 }}
-          />
-          </>
-        )}
-      </View>
-    </>
+  const button = (label: string, onPress: () => void, opts: { icon?: keyof typeof Ionicons.glyphMap; secondary?: boolean } = {}) => (
+    <Pressable
+      onPress={onPress}
+      disabled={saving}
+      accessibilityRole="button"
+      style={({ pressed }) => ({ minHeight: 50, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingHorizontal: 14, borderRadius: 16, backgroundColor: opts.secondary ? theme.card : theme.buttonBackground, borderWidth: opts.secondary ? 2 : 0, borderColor: theme.text, opacity: saving ? 0.5 : pressed ? 0.8 : 1 })}
+    >
+      {opts.icon && <Ionicons name={opts.icon} size={20} color={opts.secondary ? theme.text : theme.buttonText} />}
+      <Text style={{ color: opts.secondary ? theme.text : theme.buttonText, fontSize: 16, fontWeight: "800" }}>{label}</Text>
+    </Pressable>
   );
 
-  if (Platform.OS === "web") {
+  const renderItem = ({ item }: { item: LeadDoc }) => {
+    const status = statusOf(item);
+    const closed = status === "won" || status === "lost";
+    const car = item.vehicleSnapshot;
+    const cover = car?.coverUrl;
+    const unread = item.unreadCount > 0;
+    const price = status === "won" && item.dealPrice ? item.dealPrice : car?.price ?? item.estimatedValue;
+    const currency = status === "won" && item.dealPrice ? item.dealCurrency : car?.currency || item.currency;
+    const days = closed ? daysBetween(item.createdAt, status === "won" ? item.wonAt : item.lostAt) : 0;
+    const offerOpen = item.offer?.status === "pending" || item.offer?.status === "countered";
+    const name = leadName(item);
     return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-        <WebContainer>{content}</WebContainer>
-      </SafeAreaView>
-    );
-  }
+      <View style={card}>
+        <Pressable onPress={() => openLead(item)} accessibilityRole="button" accessibilityLabel={`${name}, ${leadCar(item)}${unread ? `, ${item.unreadCount} sin leer` : ""}`} style={({ pressed }) => ({ flexDirection: "row", gap: 12, opacity: pressed ? 0.6 : 1 })}>
+          <View style={{ width: 84, height: 72, borderRadius: 16, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: theme.inputBackground }}>
+            {cover ? <Image source={{ uri: cdnImage(cover, THUMB_IMAGE) }} style={{ width: "100%", height: "100%" }} contentFit="cover" /> : <Ionicons name="car-outline" size={28} color={theme.textMuted} />}
+          </View>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text numberOfLines={1} style={{ flex: 1, color: theme.title, fontSize: 17, fontWeight: "800", letterSpacing: -0.4 }}>{name}</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 13 }}>{whenLabel(item.lastMessageAt)}</Text>
+            </View>
+            <Text numberOfLines={1} style={{ color: theme.textMuted, fontSize: 14 }}>{leadCar(item)}</Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text numberOfLines={1} style={{ flex: 1, color: unread ? theme.text : theme.textMuted, fontSize: 15, fontWeight: unread ? "700" : "500" }}>{item.lastMessage || item.manualContact?.notes || "Sin mensaje"}</Text>
+              {unread && (
+                <View style={{ minWidth: 24, height: 24, paddingHorizontal: 7, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: theme.buttonBackground }}>
+                  <Text style={{ color: theme.buttonText, fontSize: 13, fontWeight: "800" }}>{item.unreadCount}</Text>
+                </View>
+              )}
+            </View>
+          </View>
+        </Pressable>
 
-  return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      {content}
-    </SafeAreaView>
+        {offerOpen && (
+          <OfferCard
+            offer={{ ...item.offer, leadId: item.id, conversationId: item.conversationId, vehicleId: item.vehicleId, sellerId: item.sellerId, buyerId: item.buyerId, updatedAt: null } as Offer & { id: string }}
+            viewerRole="seller"
+            bare
+            onAccept={() => handleOfferActionInLead(item, "accept")}
+            onReject={() => handleOfferActionInLead(item, "reject")}
+            onCounter={(amount, cur, note) => handleOfferActionInLead(item, "counter", { amount, currency: cur, note })}
+          />
+        )}
+
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 12 }}>
+          <View style={{ flex: 1 }}>
+            {!!Number(price) && <Text numberOfLines={1} style={{ color: theme.price, fontSize: 17, fontWeight: "800", letterSpacing: -0.4 }}>{money(price, currency)}</Text>}
+            <Text numberOfLines={1} style={{ color: theme.textMuted, fontSize: 13 }}>
+              {status === "won" && item.dealPrice ? "Precio de cierre" : item.source === "web" ? "Llegó por la web" : !item.buyerId ? "Cargada a mano" : "Precio publicado"}
+              {days > 0 ? ` · en ${days} ${days === 1 ? "día" : "días"}` : ""}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => { setError(""); setSheet({ lead: item, mode: "status" }); }}
+            disabled={closed}
+            accessibilityRole="button"
+            accessibilityLabel={closed ? STATUS[status].one : `${STATUS[status].one}. Cambiar el estado`}
+            style={({ pressed }) => ({ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, borderRadius: 99, backgroundColor: status === "won" ? theme.goodBackground : status === "new" ? theme.accentSoft : theme.inputBackground, opacity: pressed ? 0.6 : 1 })}
+          >
+            <Text style={{ color: status === "won" ? theme.goodText : status === "new" ? theme.accentSoftText : theme.text, fontSize: 15, fontWeight: "700" }}>{STATUS[status].one}</Text>
+            {!closed && <Ionicons name="chevron-down" size={16} color={status === "new" ? theme.accentSoftText : theme.text} />}
+          </Pressable>
+        </View>
+      </View>
+    );
+  };
+
+  const header = (
+    <View style={{ gap: 14 }}>
+      {title}
+      {won.length > 0 && (
+        <View style={{ borderRadius: 24, padding: 18, gap: 2, backgroundColor: theme.ink }}>
+          <Text style={{ color: "#FFFFFF", fontSize: 22, lineHeight: 28, fontWeight: "800", letterSpacing: -0.6 }}>{won.length === 1 ? "1 venta cerrada" : `${won.length} ventas cerradas`}</Text>
+          <Text style={{ color: "#FFFFFF", opacity: 0.8, fontSize: 15, lineHeight: 21 }}>{totals ? `Por ${totals}. ` : ""}Vendiste en el {Math.round((won.length / leads.length) * 100)}% de tus consultas.</Text>
+        </View>
+      )}
+      <View accessibilityRole="radiogroup" style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {(["all", ...STATUS_ORDER] as const).map((key) => {
+          const active = statusFilter === key;
+          return (
+            <Pressable key={key} onPress={() => setStatusFilter(key)} accessibilityRole="radio" accessibilityState={{ checked: active }} style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, borderRadius: 99, borderWidth: 1, borderColor: active ? theme.ink : theme.badgeBorder, backgroundColor: active ? theme.ink : theme.card }}>
+              <Text style={{ color: active ? "#FFFFFF" : theme.text, fontSize: 15, fontWeight: "700" }}>{key === "all" ? "Todas" : STATUS[key].many}</Text>
+              <Text style={{ color: active ? "#FFFFFF" : theme.textMuted, fontSize: 14, fontWeight: "600" }}>{countOf(key)}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+
+  const lead = sheet?.lead;
+  const contact = lead?.manualContact;
+  const nextOptions = lead ? NEXT[statusOf(lead)] : [];
+
+  return screen(
+    <>
+      {loading ? <ActivityIndicator color={theme.accent} style={{ flex: 1 }} /> : (
+        <FlatList
+          data={shown}
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          ListHeaderComponent={leads.length > 0 ? header : title}
+          ListEmptyComponent={
+            failed ? <EmptyState icon="cloud-offline-outline" title="No pudimos cargar tus consultas" text="Revisá tu conexión y volvé a entrar." />
+            : leads.length === 0 ? <EmptyState icon="chatbubbles-outline" title="Todavía no tenés consultas" text="Cuando alguien te escriba por uno de tus autos, lo vas a seguir desde acá." action={{ label: "Compartir mis autos", onPress: () => shareProfile(user.uid, toPerson(profile).name) }} />
+            : <Text style={{ color: theme.textMuted, fontSize: 16, textAlign: "center", paddingVertical: 32 }}>No tenés consultas en este estado.</Text>
+          }
+          ListFooterComponent={leads.length > 0 ? button("Compartir mis autos", () => shareProfile(user.uid, toPerson(profile).name), { icon: "share-outline", secondary: true }) : null}
+          contentContainerStyle={{ flexGrow: 1, width: "100%", maxWidth: 560, alignSelf: "center", padding: 16, paddingTop: 0, paddingBottom: Math.max(insets.bottom, 16) + 12, gap: 14 }}
+        />
+      )}
+      <Modal visible={!!sheet} transparent animationType="slide" onRequestClose={() => setSheet(null)}>
+        <View style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(17,24,39,0.55)" }}>
+          <Pressable style={{ flex: 1, minHeight: 40 }} onPress={() => setSheet(null)} accessibilityRole="button" accessibilityLabel="Cerrar" />
+          {sheet && lead && (
+            <View style={{ flexShrink: 1, width: "100%", maxWidth: 560, alignSelf: "center", borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: theme.card, paddingTop: 10, paddingHorizontal: 20, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 10 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Text accessibilityRole="header" numberOfLines={1} style={{ color: theme.title, fontSize: 22, fontWeight: "800", letterSpacing: -0.6 }}>{sheet.mode === "status" ? "¿Cómo va?" : leadName(lead)}</Text>
+                  <Text numberOfLines={1} style={{ color: theme.textMuted, fontSize: 14 }}>{sheet.mode === "status" ? `${leadName(lead)} · ` : ""}{leadCar(lead)}</Text>
+                </View>
+                <Pressable onPress={() => setSheet(null)} accessibilityRole="button" accessibilityLabel="Cerrar" style={{ width: 44, height: 44, marginRight: -10, alignItems: "center", justifyContent: "center" }}>
+                  <Ionicons name="close" size={24} color={theme.text} />
+                </Pressable>
+              </View>
+              {sheet.mode === "contact" ? (
+                <>
+                  <ScrollView style={{ flexShrink: 1 }}>
+                    <Text style={{ color: theme.text, fontSize: 16, lineHeight: 23 }}>{contact?.notes || lead.webLead?.message || lead.lastMessage || "No dejó ningún mensaje."}</Text>
+                  </ScrollView>
+                  {!!contact?.phone && button(`WhatsApp a ${contact.phone}`, () => open(`https://wa.me/${waNumber(contact.phone!)}`), { icon: "logo-whatsapp" })}
+                  {!!contact?.phone && button("Llamar", () => open(`tel:${contact.phone}`), { icon: "call-outline", secondary: true })}
+                  {!!contact?.email && button("Mandar un mail", () => open(`mailto:${contact.email}`), { icon: "mail-outline", secondary: true })}
+                </>
+              ) : (
+                <View>
+                  {nextOptions.map((next, i) => (
+                    <Pressable key={next} onPress={() => changeStatus(lead, next)} disabled={saving} accessibilityRole="button" style={({ pressed }) => ({ minHeight: 62, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: i === nextOptions.length - 1 ? 0 : 1, borderBottomColor: theme.border, opacity: saving ? 0.5 : pressed ? 0.6 : 1 })}>
+                      <Ionicons name={STATUS[next].icon} size={24} color={next === "lost" ? theme.textMuted : theme.accent} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.text, fontSize: 17, fontWeight: "700" }}>{STATUS[next].one}</Text>
+                        <Text style={{ color: theme.textMuted, fontSize: 14 }}>{STATUS[next].hint}</Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+              {!!error && <Text accessibilityLiveRegion="polite" style={{ color: theme.error, fontSize: 15, fontWeight: "600" }}>{error}</Text>}
+            </View>
+          )}
+        </View>
+      </Modal>
+    </>
   );
 }

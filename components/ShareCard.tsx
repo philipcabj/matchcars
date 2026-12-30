@@ -1,7 +1,8 @@
 import { cdnImage } from "@/lib/cloudinary";
 import { THUMB_IMAGE } from "@/utils/imageUtils";
 import React, { forwardRef } from "react";
-import { Image, Text, View } from "react-native";
+import { Image, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 
 let QRCode: any = null;
 try {

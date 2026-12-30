@@ -1,331 +1,253 @@
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
+import { Header } from "@/components/Header";
+import { SelectionModal } from "@/components/SelectionModal";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { Text } from "@/components/ui/Text";
+import { cardElevation } from "@/config/theme";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
-import { useDebounce } from "@/hooks/useDebounce";
-import { analyzeMarketPrice, getAvailableYears, MarketAnalysis } from "@/lib/pricing";
+import { money, roundPrice } from "@/lib/money";
+import { requestPublishAfterLogin, setPublishPrefill } from "@/lib/pendingPublish";
+import { summarize, type GuideVersion } from "@/shared/guide-math";
+import { loadGuideBrands, loadGuidePrices, loadVersionNames } from "@/lib/priceGuide";
+import { getUsdToArsRate } from "@/lib/pricing";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Linking, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import * as CarModelsAr from "../../config/carModelsAr";
+import React, { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
-type CarArItem = { make: string; model: string };
+type Field = "brand" | "model" | "year" | "version";
+type Currency = "ARS" | "USD";
+type Brands = Awaited<ReturnType<typeof loadGuideBrands>>;
+
+const TITLES: Record<Field, string> = { brand: "Marca", model: "Modelo", year: "Año", version: "Versión" };
+const ANY_VERSION = "No sé cuál es";
+
+const rounded = (n: number, currency: Currency) => money(roundPrice(n, currency), currency);
 
 export default function TasadorScreen() {
   const { theme } = useTheme();
-  const router = useRouter();
   const { user } = useAuth();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const scroll = useRef<ScrollView>(null);
 
-  const RAW_CATALOG = (CarModelsAr as any)?.CAR_MODELS_AR;
-  const MODELS_AR: CarArItem[] = Array.isArray(RAW_CATALOG) ? (RAW_CATALOG as CarArItem[]) : [];
-  const MAKES: string[] = MODELS_AR.length ? Array.from(new Set(MODELS_AR.map((x) => x.make))).sort() : [
-    "Toyota", "Volkswagen", "Ford", "Chevrolet", "Peugeot", "Renault", "Fiat", "Honda", "Hyundai", "Nissan"
-  ];
-  const MODELS_BY_MAKE: Record<string, string[]> = MODELS_AR.length ? MODELS_AR.reduce((acc, item) => {
-    const list = acc[item.make] || [];
-    if (!list.includes(item.model)) list.push(item.model);
-    acc[item.make] = list;
-    return acc;
-  }, {} as Record<string, string[]>) : {};
-  const CURRENT_YEAR = new Date().getFullYear();
-  const FALLBACK_YEAR_OPTIONS: number[] = Array.from({ length: 40 }, (_, i) => CURRENT_YEAR - i);
+  const [car, setCar] = useState({ brand: "", model: "", year: "", version: "" });
+  const [currency, setCurrency] = useState<Currency>("ARS");
+  const [picking, setPicking] = useState<Field | null>(null);
+  const [brands, setBrands] = useState<Brands | null>(null);
+  const [versions, setVersions] = useState<(GuideVersion & { name: string })[] | null>(null);
+  const [rate, setRate] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [showDownload, setShowDownload] = useState(false);
+  const { brand, model, year, version } = car;
 
-  const [brand, setBrand] = useState("");
-  const [model, setModel] = useState("");
-  const [year, setYear] = useState("");
-  const [currency, setCurrency] = useState<"ARS" | "USD">("ARS");
-
-  const [brandOpen, setBrandOpen] = useState(false);
-  const [modelOpen, setModelOpen] = useState(false);
-  const [yearOpen, setYearOpen] = useState(false);
-  const [brandQuery, setBrandQuery] = useState("");
-  const [modelQuery, setModelQuery] = useState("");
-  const debouncedBrandQuery = useDebounce(brandQuery, 300);
-  const debouncedModelQuery = useDebounce(modelQuery, 300);
-
-  // Years the selected model actually has data for (MatchCars listings + reference guide).
-  // Falls back to a generic 40-year range if we can't determine specific years (rare models
-  // with no data in either source) so the tool never becomes unusable.
-  const [yearOptions, setYearOptions] = useState<number[]>(FALLBACK_YEAR_OPTIONS);
-  const [yearsLoading, setYearsLoading] = useState(false);
-
-  const handleSelectModel = async (mo: string) => {
-    setModel(mo);
-    setModelOpen(false);
-    setModelQuery("");
-    setYear("");
-    setResult(null);
-    setSearched(false);
-    setYearsLoading(true);
-    try {
-      const years = await getAvailableYears(brand, mo);
-      setYearOptions(years.length > 0 ? years : FALLBACK_YEAR_OPTIONS);
-    } catch (e) {
-      console.error("Error loading available years:", e);
-      setYearOptions(FALLBACK_YEAR_OPTIONS);
-    } finally {
-      setYearsLoading(false);
-    }
-  };
-
-  const [loading, setLoading] = useState(false);
-  const [searched, setSearched] = useState(false);
-  const [result, setResult] = useState<MarketAnalysis | null>(null);
-
-  // On web, "Publicá tu auto" should never show the login screen — it's meant to funnel
-  // anonymous visitors toward the mobile app instead (mobile web -> store link,
-  // desktop web -> inline download prompt).
-  const [isMobileWeb, setIsMobileWeb] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
-  const [showDownloadPrompt, setShowDownloadPrompt] = useState(false);
-
-  useEffect(() => {
-    if (Platform.OS !== "web") return;
-    const userAgent = navigator.userAgent || navigator.vendor || (window as any).opera;
-    if (/iphone|ipad|ipod/i.test(userAgent)) {
-      setIsMobileWeb(true);
-      setIsIOS(true);
-    } else if (/android/i.test(userAgent)) {
-      setIsMobileWeb(true);
-    }
-  }, []);
-
-  const handlePublishPress = () => {
-    if (Platform.OS === "web") {
-      if (isMobileWeb) {
-        const storeUrl = isIOS
-          ? "https://apps.apple.com/ar/app/matchcars/id6757968664"
-          : "https://play.google.com/store/apps/details?id=com.matchcars.app";
-        Linking.openURL(storeUrl);
-      } else {
-        setShowDownloadPrompt(true);
-      }
+  const pick = (field: Field, value: string) => {
+    if (value === car[field]) return;
+    if (field === "version") return setCar({ ...car, version: value === ANY_VERSION ? "" : value });
+    if (field === "year") {
+      setCar({ ...car, year: value, version: "" });
+      scroll.current?.scrollTo({ y: 0, animated: true });
       return;
     }
-    router.push(user ? "/(screens)/add-car" as any : "/login" as any);
+    setVersions(null);
+    setCar({ brand: field === "brand" ? value : brand, model: field === "model" ? value : "", year: "", version: "" });
   };
 
-  const canCalculate = !!brand && !!model && !!year && !loading;
+  useEffect(() => {
+    let cancelled = false;
+    loadGuideBrands().then((b) => { if (!cancelled) setBrands(b); }, () => { if (!cancelled) setFailed(true); });
+    getUsdToArsRate().then((r) => { if (!cancelled) setRate(r.rate); });
+    return () => { cancelled = true; };
+  }, [attempt]);
 
-  const handleCalculate = async () => {
-    if (!canCalculate) return;
-    setLoading(true);
-    setSearched(true);
-    try {
-      const analysis = await analyzeMarketPrice(brand, model, Number(year), currency);
-      setResult(analysis);
-    } catch (e) {
-      console.error("Error calculando estimación de precio:", e);
-      setResult(null);
-    } finally {
-      setLoading(false);
+  const models = brands?.find((b) => b.name === brand)?.models ?? [];
+  const slugs = models.find((m) => m.name === model)?.slugs;
+  useEffect(() => {
+    if (!slugs) return;
+    let cancelled = false;
+    Promise.all([loadGuidePrices(brand, slugs), loadVersionNames(brand, slugs)]).then(
+      ([prices, names]) => { if (!cancelled) setVersions(prices.map((p) => ({ ...p, name: names[p.id] ?? "" }))); },
+      () => { if (!cancelled) setFailed(true); },
+    );
+    return () => { cancelled = true; };
+  }, [brand, slugs, attempt]);
+
+  const retry = () => { setFailed(false); setAttempt((n) => n + 1); };
+
+  // En la web no se publica: se lleva a la gente a la app.
+  const publish = () => {
+    if (Platform.OS === "web") {
+      const ua = navigator.userAgent;
+      if (/iphone|ipad|ipod/i.test(ua)) Linking.openURL("https://apps.apple.com/ar/app/matchcars/id6757968664");
+      else if (/android/i.test(ua)) Linking.openURL("https://play.google.com/store/apps/details?id=com.matchcars.app");
+      else setShowDownload(true);
+      return;
     }
+    setPublishPrefill(car);
+    if (user) return router.push("/(screens)/add-car");
+    requestPublishAfterLogin();
+    router.push("/login");
   };
 
-  const fmt = (n: number) => `${currency} ${Math.round(n).toLocaleString("es-AR")}`;
+  const ofYear = (versions ?? []).filter((v) => v.prices[year] > 0);
+  const options: Record<Field, string[]> = {
+    brand: (brands ?? []).map((b) => b.name),
+    model: models.map((m) => m.name),
+    year: [...new Set((versions ?? []).flatMap((v) => Object.keys(v.prices)))].sort((a, b) => Number(b) - Number(a)),
+    version: [ANY_VERSION, ...[...new Set(ofYear.map((v) => v.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "es", { numeric: true }))],
+  };
+  const chosen = version ? ofYear.filter((v) => v.name === version) : ofYear;
+  const unit = currency === "USD" ? 1 / rate : 1;
+  const result = summarize(chosen.map((v) => v.prices[year] * unit));
+  const waitingRate = currency === "USD" && !rate;
+  const found = !!year && result.count > 0 && !waitingRate;
+  const spread = found && result.max > result.min;
+  const dot = spread ? 12 + (76 * (result.avg - result.min)) / (result.max - result.min) : 50;
+  const accent = { color: theme.accent, fontWeight: "800" as const };
+  const card = [cardElevation, { backgroundColor: theme.card, borderRadius: 24, padding: 18 }];
+
+  const field = (key: Field, blocked: string | null) => (
+    <Pressable
+      key={key}
+      onPress={() => setPicking(key)}
+      disabled={!!blocked}
+      accessibilityRole="button"
+      accessibilityLabel={`${TITLES[key]}: ${car[key] || blocked || "elegir"}`}
+      accessibilityState={{ disabled: !!blocked }}
+      style={({ pressed }) => ({ minHeight: 56, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 10, opacity: pressed ? 0.6 : 1, borderBottomWidth: key === "version" ? 0 : 1, borderBottomColor: theme.border })}
+    >
+      <Text style={{ width: 76, color: theme.textMuted, fontSize: 15, fontWeight: "600" }}>{TITLES[key]}</Text>
+      <Text numberOfLines={2} style={{ flex: 1, textAlign: "right", color: car[key] ? theme.text : blocked ? theme.textMuted : theme.accent, fontSize: 16, fontWeight: blocked ? "500" : "800" }}>{car[key] || blocked || (key === "version" ? "Elegir para afinar" : "Elegir")}</Text>
+      {!blocked && <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />}
+    </Pressable>
+  );
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <View style={{ padding: 16, flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: 1, borderBottomColor: theme.badgeBorder }}>
-        <TouchableOpacity onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={24} color={theme.text} />
-        </TouchableOpacity>
-        <Text style={{ fontSize: 18, fontWeight: "700", color: theme.text }}>¿Cuánto vale tu auto?</Text>
-      </View>
-
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
-        <Text style={{ color: theme.textMuted, fontSize: 13, marginBottom: 16, lineHeight: 19 }}>
-          Elegí marca, modelo y año para ver un rango de precio estimado, basado en una guía de precios de mercado y en publicaciones de MatchCars.
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions />
+      <ScrollView ref={scroll} contentContainerStyle={{ width: "100%", maxWidth: 560, alignSelf: "center", padding: 16, paddingTop: 0, paddingBottom: 24, gap: 14 }}>
+        <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>
+          {found
+            ? <>Tu {model} vale <Text style={accent}>cerca de</Text></>
+            : <>¿Cuánto vale <Text style={accent}>tu auto</Text>?</>}
         </Text>
+        {!year && <Text style={{ color: theme.textMuted, fontSize: 16, lineHeight: 22, marginTop: -6 }}>Elegí marca, modelo y año, y te mostramos el precio de guía.</Text>}
 
-        <View style={{ gap: 8 }}>
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <TouchableOpacity
-              onPress={() => { setBrandOpen((p) => !p); setModelOpen(false); setYearOpen(false); }}
-              style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 10, backgroundColor: theme.inputBackground }}
-            >
-              <Text style={{ color: theme.inputText, fontWeight: brand ? "700" : "400", fontSize: 13 }}>{brand || "Marca"}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              disabled={!brand}
-              onPress={() => { setModelOpen((p) => !p); setBrandOpen(false); setYearOpen(false); }}
-              style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 10, backgroundColor: theme.inputBackground, opacity: brand ? 1 : 0.6 }}
-            >
-              <Text style={{ color: theme.inputText, fontWeight: model ? "700" : "400", fontSize: 13 }}>{model || (brand ? "Modelo" : "Elegí primero Marca")}</Text>
-            </TouchableOpacity>
+        {!!year && waitingRate && (
+          <View style={[card, { minHeight: 210, alignItems: "center", justifyContent: "center", gap: 10 }]}>
+            <ActivityIndicator color={theme.accent} />
+            <Text style={{ color: theme.textMuted, fontSize: 15 }}>Buscando la cotización…</Text>
           </View>
+        )}
 
-          {brandOpen && (
-            <View style={{ borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220 }}>
-              <TextInput value={brandQuery} onChangeText={setBrandQuery} placeholder="Buscar marca" placeholderTextColor={theme.textMuted} style={{ paddingHorizontal: 12, paddingVertical: 10, color: theme.text }} />
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ height: 176 }}>
-                {MAKES
-                  .filter((m) => m.toLowerCase().includes(debouncedBrandQuery.toLowerCase()))
-                  .map((m) => (
-                    <TouchableOpacity
-                      key={m}
-                      onPress={() => { setBrand(m); setModel(""); setYear(""); setYearOptions(FALLBACK_YEAR_OPTIONS); setBrandOpen(false); setBrandQuery(""); setResult(null); setSearched(false); }}
-                      style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: m === brand ? `${theme.accent}22` : undefined }}
-                    >
-                      <Text style={{ color: m === brand ? theme.accent : theme.text }}>{m}</Text>
-                    </TouchableOpacity>
-                  ))}
-              </ScrollView>
+        {found && (
+          <View accessibilityLiveRegion="polite" style={[card, { minHeight: 210, gap: 14, justifyContent: "center" }]}>
+            <View style={{ alignItems: "center" }}>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: theme.price, fontSize: 40, lineHeight: 47, fontWeight: "800", letterSpacing: -1.4 }}>{rounded(result.avg, currency)}</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 15, fontWeight: "500", textAlign: "center" }}>{brand} {model} · {year}</Text>
+              {!!version && <Text style={{ color: theme.textMuted, fontSize: 14, textAlign: "center" }}>{version}</Text>}
             </View>
-          )}
-
-          {modelOpen && (
-            <View style={{ borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220 }}>
-              <TextInput value={modelQuery} onChangeText={setModelQuery} placeholder="Buscar modelo" placeholderTextColor={theme.textMuted} style={{ paddingHorizontal: 12, paddingVertical: 10, color: theme.text }} />
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ height: 176 }}>
-                {(MODELS_BY_MAKE[brand] || [])
-                  .filter((mo) => mo.toLowerCase().includes(debouncedModelQuery.toLowerCase()))
-                  .map((mo) => (
-                    <TouchableOpacity
-                      key={mo}
-                      onPress={() => handleSelectModel(mo)}
-                      style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: mo === model ? `${theme.accent}22` : undefined }}
-                    >
-                      <Text style={{ color: mo === model ? theme.accent : theme.text }}>{mo}</Text>
-                    </TouchableOpacity>
-                  ))}
-              </ScrollView>
-            </View>
-          )}
-
-          <TouchableOpacity
-            disabled={!model}
-            onPress={() => { setYearOpen((p) => !p); setBrandOpen(false); setModelOpen(false); }}
-            style={{ borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 10, backgroundColor: theme.inputBackground, opacity: model ? 1 : 0.6 }}
-          >
-            <Text style={{ color: theme.inputText, fontWeight: year ? "700" : "400", fontSize: 13 }}>
-              {year || (yearsLoading ? "Buscando años disponibles…" : (model ? "Año" : "Elegí primero Modelo"))}
-            </Text>
-          </TouchableOpacity>
-
-          {yearOpen && (
-            <View style={{ borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220 }}>
-              {yearsLoading ? (
-                <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-                  <ActivityIndicator color={theme.accent} />
+            {spread && (
+              <View accessible accessibilityLabel={`Rango estimado: de ${rounded(result.min, currency)} a ${rounded(result.max, currency)}`} style={{ gap: 8 }}>
+                <View style={{ height: 24, justifyContent: "center" }}>
+                  <View style={{ height: 10, borderRadius: 5, backgroundColor: theme.badgeBorder }} />
+                  <View style={{ position: "absolute", left: "12%", right: "12%", height: 10, borderRadius: 5, backgroundColor: theme.accentBright }} />
+                  <View style={{ position: "absolute", left: `${dot}%`, marginLeft: -12, width: 24, height: 24, borderRadius: 12, backgroundColor: theme.text, borderWidth: 4, borderColor: theme.card }} />
                 </View>
-              ) : yearOptions.length === 0 ? (
-                <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
-                  <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: "center" }}>
-                    No encontramos años disponibles para este modelo.
-                  </Text>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                  <View style={{ flexShrink: 1 }}>
+                    <Text style={{ color: theme.textMuted, fontSize: 13 }}>La versión más simple</Text>
+                    <Text style={{ color: theme.text, fontSize: 16, fontWeight: "800" }}>{rounded(result.min, currency)}</Text>
+                  </View>
+                  <View style={{ flexShrink: 1, alignItems: "flex-end" }}>
+                    <Text style={{ color: theme.textMuted, fontSize: 13 }}>La más completa</Text>
+                    <Text style={{ color: theme.text, fontSize: 16, fontWeight: "800" }}>{rounded(result.max, currency)}</Text>
+                  </View>
                 </View>
-              ) : (
-                <ScrollView keyboardShouldPersistTaps="handled">
-                  {yearOptions.map((yo) => (
-                    <TouchableOpacity
-                      key={yo}
-                      onPress={() => { setYear(String(yo)); setYearOpen(false); setResult(null); setSearched(false); }}
-                      style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: String(yo) === year ? `${theme.accent}22` : undefined }}
-                    >
-                      <Text style={{ color: String(yo) === year ? theme.accent : theme.text }}>{yo}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              )}
-            </View>
-          )}
-
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            {(["ARS", "USD"] as const).map((cur) => {
-              const active = currency === cur;
-              return (
-                <TouchableOpacity
-                  key={cur}
-                  onPress={() => { setCurrency(cur); setResult(null); setSearched(false); }}
-                  style={{ flex: 1, paddingVertical: 10, borderRadius: 999, borderWidth: 1, borderColor: active ? theme.accent : theme.likeBoxBackground, backgroundColor: active ? `${theme.accent}11` : theme.inputBackground, alignItems: "center" }}
-                >
-                  <Text style={{ color: active ? theme.accent : theme.text, fontWeight: "600", fontSize: 13 }}>{cur}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <TouchableOpacity
-            onPress={handleCalculate}
-            disabled={!canCalculate}
-            style={{ marginTop: 8, backgroundColor: canCalculate ? theme.accent : theme.textMuted, borderRadius: 10, paddingVertical: 14, alignItems: "center", opacity: canCalculate ? 1 : 0.6 }}
-          >
-            {loading ? (
-              <ActivityIndicator color="#FFF" />
-            ) : (
-              <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 15 }}>Calcular estimación</Text>
+              </View>
             )}
-          </TouchableOpacity>
+            <Text style={{ color: theme.textMuted, fontSize: 13, lineHeight: 18, textAlign: "center" }}>
+              {spread ? "El precio cambia mucho según la versión: elegí la tuya abajo. " : ""}Guía de precios de enero de 2026. Los kilómetros y el estado del auto pueden cambiarlo.
+              {currency === "USD" ? ` Pasado a dólares a ${money(Math.round(rate), "ARS")}.` : ""}
+            </Text>
+          </View>
+        )}
+
+        {failed && (
+          <View accessibilityLiveRegion="polite" style={[card, { alignItems: "center", gap: 6 }]}>
+            <Ionicons name="cloud-offline-outline" size={34} color={theme.accent} />
+            <Text style={{ color: theme.title, fontSize: 19, lineHeight: 24, fontWeight: "800", letterSpacing: -0.5, textAlign: "center" }}>No pudimos cargar los precios</Text>
+            <Pressable onPress={retry} accessibilityRole="button" style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 16 }}>
+              <Text style={{ color: theme.accent, fontSize: 16, fontWeight: "800" }}>Probar de nuevo</Text>
+            </Pressable>
+          </View>
+        )}
+
+        <View style={[card, { paddingVertical: 4 }]}>
+          {field("brand", brands ? null : failed ? "Sin conexión" : "Cargando…")}
+          {field("model", brand ? null : "Primero la marca")}
+          {field("year", !model ? "Primero el modelo" : versions ? null : failed ? "Sin conexión" : "Buscando años…")}
+          {field("version", year ? null : "Primero el año")}
         </View>
 
-        {searched && !loading && result && (
-          result.count > 0 ? (
-            <View style={{ marginTop: 24 }}>
-              <Text style={{ color: theme.text, fontWeight: "700", fontSize: 15, marginBottom: 12 }}>
-                {brand} {model} {year}
-              </Text>
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                <View style={{ flex: 1, backgroundColor: theme.card, borderRadius: 12, borderWidth: 1, borderColor: theme.badgeBorder, padding: 12, alignItems: "center" }}>
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>Mínimo</Text>
-                  <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14, marginTop: 4 }}>{fmt(result.min)}</Text>
-                </View>
-                <View style={{ flex: 1, backgroundColor: `${theme.accent}12`, borderRadius: 12, borderWidth: 1, borderColor: theme.accent, padding: 12, alignItems: "center" }}>
-                  <Text style={{ color: theme.accent, fontSize: 11, fontWeight: "700" }}>Promedio</Text>
-                  <Text style={{ color: theme.text, fontWeight: "800", fontSize: 16, marginTop: 4 }}>{fmt(result.avg)}</Text>
-                </View>
-                <View style={{ flex: 1, backgroundColor: theme.card, borderRadius: 12, borderWidth: 1, borderColor: theme.badgeBorder, padding: 12, alignItems: "center" }}>
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>Máximo</Text>
-                  <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14, marginTop: 4 }}>{fmt(result.max)}</Text>
-                </View>
-              </View>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, marginTop: 10 }}>
-                <Ionicons name={result.source === "reference" ? "shield-checkmark-outline" : "car-sport-outline"} size={12} color={theme.textMuted} />
-                <Text style={{ color: theme.textMuted, fontSize: 11, textAlign: "center" }}>
-                  {result.source === "reference"
-                    ? `Basado en guía de precios de mercado (${result.count} versi${result.count === 1 ? "ón" : "ones"}).`
-                    : `Basado en ${result.count} publicaci${result.count === 1 ? "ón" : "ones"} actual${result.count === 1 ? "" : "es"} en MatchCars.`}
-                </Text>
-              </View>
-              <Text style={{ color: theme.textMuted, fontSize: 10, textAlign: "center", marginTop: 2 }}>
-                Es una estimación, no una tasación oficial.
-              </Text>
-              {result.exchangeRate ? (
-                <Text style={{ color: theme.textMuted, fontSize: 10, textAlign: "center", marginTop: 6 }}>
-                  Cotización usada: USD 1 = ARS {Math.round(result.exchangeRate).toLocaleString("es-AR")} ({result.exchangeRateSource})
-                </Text>
-              ) : null}
-
-              <TouchableOpacity
-                onPress={handlePublishPress}
-                style={{ marginTop: 20, borderWidth: 1, borderColor: theme.accent, borderRadius: 10, paddingVertical: 12, alignItems: "center" }}
+        <View accessibilityRole="radiogroup" style={{ flexDirection: "row", padding: 4, borderRadius: 18, backgroundColor: theme.inputBackground }}>
+          {([["ARS", "En pesos"], ["USD", "En dólares"]] as const).map(([value, label]) => {
+            const active = currency === value;
+            return (
+              <Pressable
+                key={value}
+                onPress={() => { setCurrency(value); }}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: active ? theme.ink : "transparent" }}
               >
-                <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 14 }}>Publicá tu auto gratis</Text>
-              </TouchableOpacity>
-              {showDownloadPrompt && (
-                <DownloadAppBanner message="Descargá la app para publicar tu auto" />
-              )}
-            </View>
-          ) : (
-            <View style={{ marginTop: 24, alignItems: "center", padding: 16 }}>
-              <Ionicons name="search-outline" size={40} color={theme.textMuted} />
-              <Text style={{ color: theme.text, fontWeight: "600", fontSize: 14, marginTop: 12, textAlign: "center" }}>
-                Todavía no tenemos suficientes publicaciones de {brand} {model} {year} para estimar un precio.
-              </Text>
-              <TouchableOpacity
-                onPress={handlePublishPress}
-                style={{ marginTop: 16, backgroundColor: theme.accent, borderRadius: 10, paddingVertical: 12, paddingHorizontal: 20, alignItems: "center" }}
-              >
-                <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 14 }}>Publicá el primero</Text>
-              </TouchableOpacity>
-              {showDownloadPrompt && (
-                <DownloadAppBanner message="Descargá la app para publicar tu auto" />
-              )}
-            </View>
-          )
-        )}
+                <Text style={{ color: active ? "#FFFFFF" : theme.textMuted, fontSize: 15, fontWeight: "700" }}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {showDownload && <DownloadAppBanner message="Descargá la app para publicar tu auto" />}
       </ScrollView>
+
+      {found && (
+        <View style={{ backgroundColor: theme.card, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 12, paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 12) }}>
+          <Pressable onPress={publish} accessibilityRole="button" style={({ pressed }) => ({ width: "100%", maxWidth: 528, alignSelf: "center", minHeight: 54, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: theme.buttonBackground, opacity: pressed ? 0.8 : 1 })}>
+            <Text style={{ color: theme.buttonText, fontSize: 18, fontWeight: "800", letterSpacing: -0.3 }}>Publicar mi auto</Text>
+          </Pressable>
+        </View>
+      )}
+
+      <Modal visible={!!picking} transparent animationType="slide" onRequestClose={() => setPicking(null)}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(17,24,39,0.55)" }}>
+          <Pressable style={{ flex: 1, minHeight: 40 }} onPress={() => setPicking(null)} accessibilityRole="button" accessibilityLabel="Cerrar" />
+          <View style={{ flexShrink: 1, height: "80%", width: "100%", maxWidth: 560, alignSelf: "center", overflow: "hidden", backgroundColor: theme.card, borderTopLeftRadius: 26, borderTopRightRadius: 26 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingLeft: 20, paddingRight: 8, paddingTop: 10 }}>
+              <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 22, fontWeight: "800", letterSpacing: -0.6 }}>{picking ? TITLES[picking] : ""}</Text>
+              <Pressable onPress={() => setPicking(null)} accessibilityRole="button" accessibilityLabel="Cerrar la lista" style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+                <Ionicons name="close" size={24} color={theme.text} />
+              </Pressable>
+            </View>
+            {picking && (
+              <SelectionModal
+                key={picking}
+                visible
+                variant="embedded"
+                title=""
+                searchable={picking !== "year"}
+                placeholder={`Buscar ${TITLES[picking].toLowerCase()}`}
+                options={options[picking]}
+                value={car[picking] || (picking === "version" ? ANY_VERSION : "")}
+                onSelect={(v) => pick(picking, v)}
+                onClose={() => setPicking(null)}
+              />
+            )}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }

@@ -1,595 +1,186 @@
 import { Header } from "@/components/Header";
-import { WebContainer } from "@/components/WebContainer";
+import { SelectionModal } from "@/components/SelectionModal";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { Text } from "@/components/ui/Text";
+import { cardElevation } from "@/config/theme";
 import { useTheme } from "@/contexts/ThemeContext";
+import { cdnImage } from "@/lib/cloudinary";
 import { db } from "@/lib/firebase";
+import { toPerson } from "@/lib/person";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
-import { Link, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import Head from "expo-router/head";
-import { collection, getDocs, query, where } from "firebase/firestore";
-import React, { useEffect, useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  FlatList,
-  Platform,
-  ScrollView,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-  useWindowDimensions,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { collection, getCountFromServer, getDocs, query, where } from "firebase/firestore";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, FlatList, Pressable, TextInput, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 type Agency = {
   id: string;
-  slug?: string | null;
+  slug: string | null;
   name: string;
-  city?: string;
+  initials: string;
+  place: string;
   province?: string;
-  photoURL?: string | null;
-  rating?: number | null;
-  reviewCount?: number;
-  activeCars?: number;
-  brandSpecialties?: string[];
-  foundedYear?: number | null;
+  photoUrl: string | null;
+  rating: number;
+  reviewCount: number;
+  cars: number;
+  brands: string[];
 };
 
-const PROVINCES = [
-  "Buenos Aires", "CABA", "Córdoba", "Santa Fe", "Mendoza",
-  "Tucumán", "Entre Ríos", "Salta", "Misiones", "Chaco",
-  "Corrientes", "Santiago del Estero", "San Juan", "Jujuy",
-  "Río Negro", "Neuquén", "Formosa", "Chubut", "San Luis",
-  "Catamarca", "La Rioja", "La Pampa", "Santa Cruz", "Tierra del Fuego",
-];
+// Cualquier plan pago tiene ficha pública de agencia.
+const AGENCY_PLANS = ["pro_monthly", "pro_annual", "pro_plus_monthly", "pro_plus_annual", "pro_dealer", "pro_dealer_monthly", "pro_dealer_annual"];
+const ALL = "Todo el país";
+const SORTS = { cars: "Más autos", rating: "Mejor puntaje", name: "A a Z" } as const;
 
-function StarRating({ rating, size = 12 }: { rating: number; size?: number }) {
-  return (
-    <View style={{ flexDirection: "row", gap: 1 }}>
-      {[1, 2, 3, 4, 5].map((i) => (
-        <Ionicons
-          key={i}
-          name={i <= Math.round(rating) ? "star" : "star-outline"}
-          size={size}
-          color="#F59E0B"
-        />
-      ))}
-    </View>
-  );
+const plain = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+async function loadAgencies(): Promise<Agency[]> {
+  const snap = await getDocs(query(collection(db, "users"), where("plan", "in", AGENCY_PLANS)));
+  return Promise.all(snap.docs.map(async (d) => {
+    const data: any = d.data();
+    const person = toPerson(data);
+    const name = data.agencyName?.trim() || (person.name === "Usuario" ? "Agencia" : person.name);
+    const city = data.location?.city ?? data.city;
+    const province = data.location?.province ?? data.province;
+    const cars = await getCountFromServer(query(collection(db, "vehicles"), where("userId", "==", d.id), where("published", "==", true)))
+      .then((c) => c.data().count).catch(() => 0);
+    return {
+      id: d.id, slug: data.slug || null, name, province: province || undefined, cars,
+      initials: name.split(/\s+/).map((w: string) => w[0]).join("").slice(0, 2).toUpperCase(),
+      place: [city, province].filter(Boolean).join(", "),
+      photoUrl: person.photoUrl,
+      rating: Number(data.sellerRating) || 0,
+      reviewCount: data.sellerReviewCount || 0,
+      brands: data.brandSpecialties || [],
+    };
+  }));
 }
 
 export default function AgenciesDirectoryScreen() {
   const { theme } = useTheme();
   const router = useRouter();
-  const { width } = useWindowDimensions();
-  const isWideWeb = Platform.OS === "web" && width >= 720;
-  const [loading, setLoading] = useState(true);
-  const [agencies, setAgencies] = useState<Agency[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [provinceFilter, setProvinceFilter] = useState("");
-  const [sortBy, setSortBy] = useState<"name" | "rating" | "cars">("name");
+  const insets = useSafeAreaInsets();
+  const [agencies, setAgencies] = useState<Agency[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [search, setSearch] = useState("");
+  const [province, setProvince] = useState("");
+  const [sortBy, setSortBy] = useState<keyof typeof SORTS>("cars");
+  const [picking, setPicking] = useState(false);
 
   useEffect(() => {
-    const fetchAgencies = async () => {
-      try {
-        const col = collection(db, "users");
-        // Cualquier plan pago tiene ficha pública de agencia desde la
-        // reestructuración de planes (antes era exclusivo pro_dealer).
-        const q = query(
-          col,
-          where("plan", "in", [
-            "pro_monthly",
-            "pro_annual",
-            "pro_plus_monthly",
-            "pro_plus_annual",
-            "pro_dealer",
-            "pro_dealer_monthly",
-            "pro_dealer_annual",
-          ])
-        );
-        const snap = await getDocs(q);
-        const items: Agency[] = [];
-
-        for (const docSnap of snap.docs) {
-          const data: any = docSnap.data();
-          const name =
-            data.agencyName ||
-            (data.firstName || data.lastName
-              ? `${data.firstName ?? ""} ${data.lastName ?? ""}`.trim()
-              : data.displayName || data.email || "Agencia");
-
-          // Fetch active car count
-          let activeCars = 0;
-          try {
-            const vehiclesSnap = await getDocs(
-              query(
-                collection(db, "vehicles"),
-                where("userId", "==", docSnap.id),
-                where("published", "==", true)
-              )
-            );
-            activeCars = vehiclesSnap.size;
-          } catch {}
-
-          items.push({
-            id: docSnap.id,
-            slug: data.slug || null,
-            name,
-            city: data.location?.city ?? data.city ?? undefined,
-            province: data.location?.province ?? data.province ?? undefined,
-            photoURL: data.photoURL || data.avatar || null,
-            rating: typeof data.sellerRating === "number" ? data.sellerRating : null,
-            reviewCount: data.sellerReviewCount || 0,
-            activeCars,
-            brandSpecialties: data.brandSpecialties || [],
-            foundedYear: data.foundedYear || null,
-          });
-        }
-
-        setAgencies(items);
-      } catch (e) {
-        console.error("Error fetching agencies", e);
-        setAgencies([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchAgencies();
+    loadAgencies().then(setAgencies).catch(() => { setFailed(true); setAgencies([]); });
   }, []);
 
-  // Available provinces from the loaded agencies
-  const availableProvinces = useMemo(() => {
-    const set = new Set(agencies.map((a) => a.province).filter(Boolean) as string[]);
-    return Array.from(set).sort();
-  }, [agencies]);
+  const all = agencies ?? [];
+  const provinces = [...new Set(all.flatMap((a) => (a.province ? [a.province] : [])))].sort((a, b) => a.localeCompare(b, "es"));
+  const needle = plain(search.trim());
+  const shown = all
+    .filter((a) => (!province || a.province === province) && (!needle || [a.name, a.place, ...a.brands].some((t) => plain(t).includes(needle))))
+    .sort((a, b) => (sortBy === "cars" ? b.cars - a.cars : sortBy === "rating" ? b.rating - a.rating : 0) || a.name.localeCompare(b.name, "es"));
 
-  // Filtered + sorted
-  const displayedAgencies = useMemo(() => {
-    let list = [...agencies];
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      list = list.filter(
-        (a) =>
-          a.name.toLowerCase().includes(q) ||
-          a.city?.toLowerCase().includes(q) ||
-          a.province?.toLowerCase().includes(q) ||
-          (a.brandSpecialties || []).some((b) => b.toLowerCase().includes(q))
-      );
-    }
-    if (provinceFilter) {
-      list = list.filter((a) => a.province === provinceFilter);
-    }
-    switch (sortBy) {
-      case "rating":
-        list.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
-        break;
-      case "cars":
-        list.sort((a, b) => (b.activeCars ?? 0) - (a.activeCars ?? 0));
-        break;
-      default:
-        list.sort((a, b) => a.name.localeCompare(b.name, "es"));
-    }
-    return list;
-  }, [agencies, searchQuery, provinceFilter, sortBy]);
-
-  const agenciesStructuredData =
-    agencies.length > 0
-      ? {
-          "@context": "https://schema.org",
-          "@type": "ItemList",
-          itemListElement: agencies.map((a, index) => ({
-            "@type": "ListItem",
-            position: index + 1,
-            url: a.slug ? `https://matchcars.app/agencia/${a.slug}` : `https://matchcars.app/user-profile/${a.id}`,
-            name: a.name,
-          })),
-        }
-      : null;
-
-  const renderItem = ({ item }: { item: Agency }) => {
-    const locationLabel = [item.city, item.province].filter(Boolean).join(", ");
-    const initials =
-      item.name
-        .split(" ")
-        .filter(Boolean)
-        .map((p) => p[0])
-        .join("")
-        .slice(0, 2)
-        .toUpperCase() || "AG";
-    const yearsInBusiness =
-      item.foundedYear ? new Date().getFullYear() - item.foundedYear : null;
-
-    return (
-      <TouchableOpacity
-        onPress={() =>
-          router.push(
-            (item.slug ? `/(screens)/agencia/${item.slug}` : `/(screens)/user-profile/${item.id}`) as any
-          )
-        }
-        style={{
-          padding: 16,
-          borderRadius: 16,
-          backgroundColor: theme.card,
-          borderWidth: 1,
-          borderColor: theme.border,
-          marginBottom: 12,
-          shadowColor: "#000",
-          shadowOpacity: 0.05,
-          shadowRadius: 12,
-          shadowOffset: { width: 0, height: 4 },
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 14 }}>
-          {/* Logo */}
-          <View
-            style={{
-              width: 58,
-              height: 58,
-              borderRadius: 14,
-              backgroundColor: theme.badgeBackground,
-              alignItems: "center",
-              justifyContent: "center",
-              overflow: "hidden",
-              borderWidth: 1,
-              borderColor: theme.border,
-            }}
-          >
-            {item.photoURL ? (
-              <Image
-                source={{ uri: item.photoURL }}
-                style={{ width: "100%", height: "100%" }}
-                contentFit="cover"
-              />
-            ) : (
-              <Text style={{ color: theme.badgeText, fontWeight: "700", fontSize: 20 }}>
-                {initials}
-              </Text>
-            )}
-          </View>
-
-          {/* Info */}
-          <View style={{ flex: 1, gap: 3 }}>
-            <Text
-              style={{ color: theme.text, fontWeight: "700", fontSize: 16 }}
-              numberOfLines={1}
-            >
-              {item.name}
-            </Text>
-
-            {locationLabel ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <Ionicons name="location-outline" size={12} color={theme.textMuted} />
-                <Text style={{ color: theme.textMuted, fontSize: 13 }} numberOfLines={1}>
-                  {locationLabel}
-                </Text>
-              </View>
-            ) : null}
-
-            {/* Meta row: años + autos */}
-            <View style={{ flexDirection: "row", gap: 12, marginTop: 2 }}>
-              {yearsInBusiness && yearsInBusiness > 0 && (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-                  <Ionicons name="calendar-outline" size={11} color={theme.textMuted} />
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                    {yearsInBusiness} años
-                  </Text>
-                </View>
-              )}
-              {(item.activeCars ?? 0) > 0 && (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-                  <Ionicons name="car-outline" size={11} color={theme.accent} />
-                  <Text style={{ color: theme.accent, fontSize: 12, fontWeight: "600" }}>
-                    {item.activeCars} autos
-                  </Text>
-                </View>
-              )}
+  const renderItem = ({ item }: { item: Agency }) => (
+    <Pressable
+      onPress={() => router.push((item.slug ? `/(screens)/agencia/${item.slug}` : `/(screens)/user-profile/${item.id}`) as any)}
+      accessibilityRole="button"
+      accessibilityLabel={[item.name, item.place, item.reviewCount > 0 && `${item.rating.toFixed(1)} de 5`, `${item.cars} ${item.cars === 1 ? "auto" : "autos"} en venta`].filter(Boolean).join(", ")}
+      style={({ pressed }) => ({ ...cardElevation, flexDirection: "row", alignItems: "center", gap: 14, padding: 14, borderRadius: 24, backgroundColor: theme.card, opacity: pressed ? 0.7 : 1 })}
+    >
+      <View style={{ width: 68, height: 68, borderRadius: 18, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: theme.accentSoft }}>
+        {item.photoUrl
+          ? <Image source={{ uri: cdnImage(item.photoUrl, THUMB_IMAGE) }} style={{ width: "100%", height: "100%" }} contentFit="cover" cachePolicy="memory-disk" />
+          : <Text style={{ color: theme.accentSoftText, fontSize: 23, fontWeight: "800" }}>{item.initials}</Text>}
+      </View>
+      <View style={{ flex: 1, gap: 3 }}>
+        <Text numberOfLines={2} style={{ color: theme.title, fontSize: 18, lineHeight: 22, fontWeight: "800", letterSpacing: -0.4 }}>{item.name}</Text>
+        {!!item.place && <Text numberOfLines={1} style={{ color: theme.textMuted, fontSize: 14 }}>{item.place}</Text>}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 2 }}>
+          <Text style={{ color: item.cars ? theme.text : theme.textMuted, fontSize: 14, fontWeight: "700" }}>{item.cars === 0 ? "Sin autos por ahora" : item.cars === 1 ? "1 auto" : `${item.cars} autos`}</Text>
+          {item.reviewCount > 0 && (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              <Ionicons name="star" size={14} color={theme.accentBright} />
+              <Text style={{ color: theme.text, fontSize: 14, fontWeight: "700" }}>{item.rating.toFixed(1).replace(".", ",")}</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 14 }}>({item.reviewCount})</Text>
             </View>
-
-            {/* Rating */}
-            {item.rating != null && item.rating > 0 && (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 5, marginTop: 1 }}>
-                <StarRating rating={item.rating} />
-                <Text style={{ color: theme.text, fontWeight: "700", fontSize: 12 }}>
-                  {item.rating.toFixed(1)}
-                </Text>
-                {(item.reviewCount ?? 0) > 0 && (
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                    ({item.reviewCount} opiniones)
-                  </Text>
-                )}
-              </View>
-            )}
-
-            {/* Brand tags */}
-            {(item.brandSpecialties || []).length > 0 && (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 5, marginTop: 4 }}
-              >
-                {(item.brandSpecialties || []).slice(0, 4).map((brand) => (
-                  <View
-                    key={brand}
-                    style={{
-                      backgroundColor: theme.badgeBackground,
-                      paddingHorizontal: 7,
-                      paddingVertical: 2,
-                      borderRadius: 5,
-                    }}
-                  >
-                    <Text style={{ color: theme.badgeText, fontSize: 10, fontWeight: "600" }}>
-                      {brand}
-                    </Text>
-                  </View>
-                ))}
-              </ScrollView>
-            )}
-          </View>
-
-          <View style={{ alignItems: "flex-end", gap: 8 }}>
-            {/* Verified badge */}
-            <View
-              style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 999,
-                backgroundColor: theme.accent + "18",
-                borderWidth: 1,
-                borderColor: theme.accent + "40",
-              }}
-            >
-              <Text style={{ color: theme.accent, fontSize: 9, fontWeight: "800" }}>
-                VERIFICADA
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
-          </View>
+          )}
         </View>
-      </TouchableOpacity>
-    );
-  };
+        {item.brands.length > 0 && <Text numberOfLines={1} style={{ color: theme.textMuted, fontSize: 14 }}>{item.brands.slice(0, 4).join(" · ")}</Text>}
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={theme.textMuted} />
+    </Pressable>
+  );
+
+  const header = (
+    <View style={{ gap: 14 }}>
+      <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>Encontrá tu <Text style={{ color: theme.accent }}>agencia</Text></Text>
+      {all.length > 0 && (
+        <>
+          <View style={{ minHeight: 52, flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 16, borderRadius: 18, backgroundColor: theme.card, borderWidth: 1, borderColor: theme.badgeBorder }}>
+            <Ionicons name="search" size={20} color={theme.textMuted} />
+            <TextInput
+              value={search}
+              onChangeText={setSearch}
+              placeholder="Agencia, ciudad o marca"
+              placeholderTextColor={theme.textMuted}
+              accessibilityLabel="Buscar agencia, ciudad o marca"
+              returnKeyType="search"
+              autoCorrect={false}
+              style={{ flex: 1, minHeight: 50, color: theme.text, fontSize: 16, fontFamily: "Inter_500Medium", outlineStyle: "none" } as any}
+            />
+            {!!search && (
+              <Pressable onPress={() => setSearch("")} accessibilityRole="button" accessibilityLabel="Borrar la búsqueda" style={{ width: 48, height: 50, alignItems: "center", justifyContent: "center" }}>
+                <Ionicons name="close-circle" size={20} color={theme.textMuted} />
+              </Pressable>
+            )}
+          </View>
+          {provinces.length > 1 && (
+            <Pressable onPress={() => setPicking(true)} accessibilityRole="button" accessibilityLabel={`Provincia: ${province || ALL}`} style={({ pressed }) => ({ minHeight: 52, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, borderRadius: 18, backgroundColor: theme.card, borderWidth: 1, borderColor: theme.badgeBorder, opacity: pressed ? 0.6 : 1 })}>
+              <Ionicons name="location-outline" size={20} color={theme.textMuted} />
+              <Text numberOfLines={1} style={{ flex: 1, color: theme.text, fontSize: 16, fontWeight: "600" }}>{province || ALL}</Text>
+              <Ionicons name="chevron-down" size={18} color={theme.textMuted} />
+            </Pressable>
+          )}
+          <View accessibilityRole="radiogroup" style={{ flexDirection: "row", padding: 4, borderRadius: 18, backgroundColor: theme.inputBackground }}>
+            {(Object.keys(SORTS) as (keyof typeof SORTS)[]).map((key) => {
+              const on = sortBy === key;
+              return (
+                <Pressable key={key} onPress={() => setSortBy(key)} accessibilityRole="radio" accessibilityState={{ checked: on }} accessibilityLabel={`Ordenar por ${SORTS[key]}`} style={{ flexGrow: 1, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 8, borderRadius: 14, backgroundColor: on ? theme.ink : "transparent" }}>
+                  <Text style={{ color: on ? "#FFFFFF" : theme.textMuted, fontSize: 15, fontWeight: "700" }}>{SORTS[key]}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </>
+      )}
+    </View>
+  );
 
   return (
-    <>
-      <Head>
-        <title>Agencias de autos usados en Argentina | Matchcars</title>
-        <meta
-          name="description"
-          content="Buscá agencias de autos usados en Argentina verificadas en Matchcars, mirá su reputación y autos publicados."
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <Head><title>Agencias de autos usados en Argentina | Matchcars</title></Head>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions />
+      {!agencies ? <ActivityIndicator color={theme.accent} style={{ flex: 1 }} /> : (
+        <FlatList
+          data={shown}
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          ListHeaderComponent={header}
+          ListEmptyComponent={
+            failed ? <EmptyState icon="cloud-offline-outline" title="No pudimos cargar las agencias" text="Revisá tu conexión y volvé a entrar." />
+            : all.length === 0 ? <EmptyState icon="business-outline" title="Todavía no hay agencias" text="Cuando se sume la primera, la vas a ver acá." />
+            : <EmptyState icon="search-outline" title="No encontramos ninguna" text="Probá con otra palabra o mirá en todo el país." action={{ label: "Ver todas", onPress: () => { setSearch(""); setProvince(""); } }} />
+          }
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={{ flexGrow: 1, width: "100%", maxWidth: 560, alignSelf: "center", paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 16) + 12, gap: 14 }}
         />
-        <link rel="canonical" href="https://matchcars.app/agencias" />
-        {agenciesStructuredData && (
-          <script
-            type="application/ld+json"
-            dangerouslySetInnerHTML={{ __html: JSON.stringify(agenciesStructuredData) }}
-          />
-        )}
-      </Head>
-
-      <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-        <Header title="Agencias" showBack showHome />
-        <WebContainer>
-          <View style={{ flex: 1 }}>
-            {/* Header */}
-            {Platform.OS === "web" && (
-              <View style={{ padding: 16, paddingBottom: 0 }}>
-                <Text style={{ color: theme.text, fontSize: 20, fontWeight: "800", marginBottom: 4 }}>
-                  Directorio de agencias verificadas
-                </Text>
-                <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>
-                  Encontrá agencias profesionales con stock de vehículos en Matchcars.
-                </Text>
-              </View>
-            )}
-
-            {/* Search + Filters */}
-            <View style={{ padding: 16, gap: 10 }}>
-              {/* Search bar */}
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  backgroundColor: theme.card,
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: theme.border,
-                  paddingHorizontal: 12,
-                  height: 42,
-                }}
-              >
-                <Ionicons name="search-outline" size={16} color={theme.textMuted} style={{ marginRight: 8 }} />
-                <TextInput
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                  placeholder="Buscar agencia, ciudad o marca..."
-                  placeholderTextColor={theme.textMuted}
-                  style={{ flex: 1, color: theme.text, fontSize: 14, outlineStyle: "none" } as any}
-                />
-                {!!searchQuery && (
-                  <TouchableOpacity onPress={() => setSearchQuery("")}>
-                    <Ionicons name="close-circle" size={16} color={theme.textMuted} />
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {/* Province filter chips */}
-              {availableProvinces.length > 1 && (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={{ gap: 6 }}
-                >
-                  <TouchableOpacity
-                    onPress={() => setProvinceFilter("")}
-                    style={{
-                      paddingHorizontal: 12,
-                      paddingVertical: 5,
-                      borderRadius: 999,
-                      backgroundColor: !provinceFilter ? theme.accent : theme.card,
-                      borderWidth: 1,
-                      borderColor: !provinceFilter ? theme.accent : theme.border,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        color: !provinceFilter ? "#fff" : theme.text,
-                        fontSize: 13,
-                        fontWeight: "600",
-                      }}
-                    >
-                      Todas
-                    </Text>
-                  </TouchableOpacity>
-                  {availableProvinces.map((prov) => (
-                    <TouchableOpacity
-                      key={prov}
-                      onPress={() => setProvinceFilter(prov === provinceFilter ? "" : prov)}
-                      style={{
-                        paddingHorizontal: 12,
-                        paddingVertical: 5,
-                        borderRadius: 999,
-                        backgroundColor: prov === provinceFilter ? theme.accent : theme.card,
-                        borderWidth: 1,
-                        borderColor: prov === provinceFilter ? theme.accent : theme.border,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: prov === provinceFilter ? "#fff" : theme.text,
-                          fontSize: 13,
-                          fontWeight: "600",
-                        }}
-                      >
-                        {prov}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              )}
-
-              {/* Sort row */}
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }}>Ordenar:</Text>
-                {(["name", "rating", "cars"] as const).map((opt) => {
-                  const labels = { name: "A–Z", rating: "Mejor valoradas", cars: "Más autos" };
-                  return (
-                    <TouchableOpacity
-                      key={opt}
-                      onPress={() => setSortBy(opt)}
-                      style={{
-                        paddingHorizontal: 10,
-                        paddingVertical: 4,
-                        borderRadius: 999,
-                        backgroundColor: sortBy === opt ? theme.accent : theme.inputBackground,
-                        borderWidth: 1,
-                        borderColor: sortBy === opt ? theme.accent : theme.border,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: sortBy === opt ? "#fff" : theme.textMuted,
-                          fontSize: 12,
-                          fontWeight: "600",
-                        }}
-                      >
-                        {labels[opt]}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
-
-            {/* Results count */}
-            {!loading && (
-              <Text style={{ color: theme.textMuted, fontSize: 12, paddingHorizontal: 16, marginBottom: 4 }}>
-                {displayedAgencies.length} agencia{displayedAgencies.length !== 1 ? "s" : ""} encontrada{displayedAgencies.length !== 1 ? "s" : ""}
-              </Text>
-            )}
-
-            {/* List */}
-            {loading ? (
-              <View style={{ flex: 1, alignItems: "center", justifyContent: "center", minHeight: 200 }}>
-                <ActivityIndicator color={theme.accent} />
-              </View>
-            ) : displayedAgencies.length === 0 ? (
-              <View style={{ alignItems: "center", justifyContent: "center", padding: 24, minHeight: 200 }}>
-                <Ionicons name="business-outline" size={40} color={theme.textMuted} />
-                <Text
-                  style={{
-                    color: theme.text,
-                    marginTop: 12,
-                    fontSize: 16,
-                    textAlign: "center",
-                    fontWeight: "600",
-                  }}
-                >
-                  {searchQuery || provinceFilter
-                    ? "Sin agencias para ese filtro."
-                    : "Todavía no hay agencias publicadas."}
-                </Text>
-                {(searchQuery || provinceFilter) && (
-                  <TouchableOpacity
-                    onPress={() => { setSearchQuery(""); setProvinceFilter(""); }}
-                    style={{ marginTop: 12 }}
-                  >
-                    <Text style={{ color: theme.accent, fontWeight: "600" }}>Limpiar filtros</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            ) : isWideWeb ? (
-              /* ── Web desktop: 2-column grid ── */
-              <ScrollView
-                contentContainerStyle={{
-                  padding: 16,
-                  paddingTop: 4,
-                  paddingBottom: 32,
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  gap: 12,
-                }}
-              >
-                {displayedAgencies.map((item) => (
-                  <View key={item.id} style={{ width: "calc(50% - 6px)" as any }}>
-                    {renderItem({ item })}
-                  </View>
-                ))}
-              </ScrollView>
-            ) : (
-              /* ── Mobile / narrow web: single column ── */
-              <FlatList
-                data={displayedAgencies}
-                keyExtractor={(item) => item.id}
-                renderItem={renderItem}
-                keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="on-drag"
-                contentContainerStyle={{ padding: 16, paddingTop: 4, paddingBottom: 32 }}
-              />
-            )}
-
-            {/* CTA for dealers */}
-            {Platform.OS === "web" && (
-              <View
-                style={{
-                  margin: 16,
-                  marginTop: 0,
-                  borderTopWidth: 1,
-                  borderTopColor: theme.border,
-                  paddingTop: 12,
-                }}
-              >
-                <Text style={{ color: theme.textMuted, fontSize: 12, lineHeight: 18 }}>
-                  ¿Tenés una agencia y querés aparecer en este listado?{" "}
-                  <Link href="/profile" style={{ color: theme.accent }}>
-                    Activá el plan Pro Dealer
-                  </Link>{" "}
-                  y completá los datos de tu agencia.
-                </Text>
-              </View>
-            )}
-          </View>
-        </WebContainer>
-      </SafeAreaView>
-    </>
+      )}
+      <SelectionModal visible={picking} title="¿Dónde buscás?" options={[ALL, ...provinces]} value={province || ALL} searchable={provinces.length > 8} onSelect={(v) => setProvince(v === ALL ? "" : v)} onClose={() => setPicking(false)} />
+    </SafeAreaView>
   );
 }

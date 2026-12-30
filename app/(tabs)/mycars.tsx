@@ -1,32 +1,46 @@
-import { CarCard } from "@/components/cards/carcard";
-import { SkeletonList } from "@/components/SkeletonLoader";
+import { CarCardSkeleton } from "@/components/cards/carcard";
+import { MyCarCard } from "@/components/cards/MyCarCard";
 import { CustomAlert } from "@/components/CustomAlert";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
 import { Header } from "@/components/Header";
+import { HubTabs } from "@/components/HubTabs";
+import { EmptyState, LoginPrompt } from "@/components/ui/EmptyState";
 import { WebContainer } from "@/components/WebContainer";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
-import { db } from "@/lib/firebase";
+import { app, db } from "@/lib/firebase";
 import { isDealerPlan } from "@/lib/planChecks";
+import { featuredDaysLeft, myCarGroup, type MyCarGroup } from "@/lib/myCarStatus";
+import { toPerson } from "@/lib/person";
 import { shareProfile } from "@/lib/share";
 import type { Vehicle } from "@/types/vehicle";
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { addDoc, collection, doc, getDoc, getDocs, increment, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, increment, limit, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where } from "firebase/firestore";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
-  Text,
+  Pressable,
+  ScrollView,
   TextInput,
-  TouchableOpacity,
   View
 } from "react-native";
+import { Text } from "@/components/ui/Text";
 import { SafeAreaView } from "react-native-safe-area-context";
+
+const GROUPS: { key: MyCarGroup; label: string; empty: string }[] = [
+  { key: "published", label: "Publicados", empty: "No tenés autos publicados" },
+  { key: "review", label: "En revisión", empty: "No hay autos en revisión" },
+  { key: "hidden", label: "Ocultos", empty: "No hay autos ocultos" },
+  { key: "rejected", label: "Rechazados", empty: "No hay autos rechazados" },
+  { key: "sold", label: "Vendidos", empty: "Todavía no vendiste autos" },
+];
 
 export default function MyCarsTab() {
   const { theme } = useTheme();
@@ -38,7 +52,6 @@ export default function MyCarsTab() {
     leadId?: string;
   }>();
   const [loading, setLoading] = useState(true);
-  const [showSkeleton, setShowSkeleton] = useState(true);
   const [myVehicles, setMyVehicles] = useState<Vehicle[]>([]);
 
   // Alert State
@@ -87,7 +100,6 @@ export default function MyCarsTab() {
   const [saleModalVisible, setSaleModalVisible] = useState(false);
   const [selectedVehicle, setSelectedVehicle] = useState<Vehicle | null>(null);
   const [finalPrice, setFinalPrice] = useState("");
-  const [buyerName, setBuyerName] = useState("");
   const [submittingSale, setSubmittingSale] = useState(false);
 
   // Buyer Search State
@@ -102,7 +114,7 @@ export default function MyCarsTab() {
     buyerId?: string;
   } | null>(null);
 
-  const [activeFilter, setActiveFilter] = useState<"published" | "review" | "rejected" | "sold">("published");
+  const [pickedGroup, setPickedGroup] = useState<MyCarGroup | null>(null);
 
   // Calculate quota
   
@@ -132,23 +144,13 @@ export default function MyCarsTab() {
     }
   };
 
-  const getDaysRemaining = (featuredAt: any) => {
-    if (!featuredAt) return 0;
-    const startDate = featuredAt.toDate ? featuredAt.toDate() : new Date(featuredAt.seconds * 1000);
-    const now = new Date();
-    const diffTime = Math.abs(now.getTime() - startDate.getTime());
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
-    const totalDays = 7;
-    return Math.max(0, totalDays - diffDays);
-  };
-
   const quotaLimit = getFeaturedLimit();
   const pubLimit = getPublicationLimit();
   // Only count vehicles whose featured status hasn't expired (7-day window)
   const featuredCount = myVehicles.filter(v => {
     if (!v.isFeatured) return false;
     if (quotaLimit === Infinity) return true; // Dealer plans: unlimited, no expiry concern
-    return getDaysRemaining((v as any).featuredAt) > 0;
+    return featuredDaysLeft(v.featuredAt) > 0;
   }).length;
   const totalVehiclesCount = myVehicles.filter(v => {
     const status = v.status || "available";
@@ -156,31 +158,10 @@ export default function MyCarsTab() {
     return true;
   }).length;
 
-  const filteredVehicles = myVehicles.filter((v) => {
-    const status = v.status || "available";
-    if (activeFilter === "published") {
-      if (!v.published) return false;
-      if (status === "deleted" || status === "rejected" || status === "rejected_limit" || status === "blocked" || status === "sold" || status === "reserved") return false;
-      return true;
-    }
-    if (activeFilter === "review") {
-      if (status === "pending" || status === "pending_review") return true;
-      return false;
-    }
-    if (activeFilter === "rejected") {
-      if (status === "rejected" || status === "rejected_limit" || status === "blocked") return true;
-      return false;
-    }
-    if (activeFilter === "sold") {
-      // "reserved" = ya se marcó vendido, esperando que el comprador
-      // confirme la recepción desde su cuenta — sin esto, un auto en ese
-      // estado quedaba sin ninguna pestaña que lo mostrara (no es
-      // "published" porque se despublica al vender, y no es "sold" hasta
-      // que el comprador confirma).
-      return status === "sold" || status === "reserved";
-    }
-    return true;
-  });
+  const groupCounts = GROUPS.map((g) => ({ ...g, count: myVehicles.filter((v) => myCarGroup(v) === g.key).length }));
+  // Arranca en el primer grupo que tenga algo.
+  const activeGroup = groupCounts.find((g) => g.key === pickedGroup) ?? groupCounts.find((g) => g.count > 0) ?? groupCounts[0];
+  const filteredVehicles = myVehicles.filter((v) => myCarGroup(v) === activeGroup.key);
 
   const handleToggleFeature = async (vehicle: Vehicle) => {
     if (!vehicle.id) return;
@@ -222,12 +203,14 @@ export default function MyCarsTab() {
     // Si quiere destacar, verificamos cupo
     if (quotaLimit !== Infinity && featuredCount >= quotaLimit) {
       showAlert(
-        "Límite alcanzado", 
-        `Tu plan permite destacar hasta ${quotaLimit} autos. Podés contratar un Boost individual para destacar este auto.`,
+        quotaLimit === 0 ? "Destacar este auto" : "Límite alcanzado",
+        quotaLimit === 0
+          ? "Tu plan no incluye autos destacados. Mirá cómo destacar este."
+          : `Tu plan permite destacar hasta ${quotaLimit} autos a la vez. Mirá cómo destacar este también.`,
         "info",
         true,
         () => router.push({ pathname: "/(screens)/boost/[id]" as any, params: { id: vehicle.id } }),
-        "Ver Boost",
+        "Ver opciones",
         "Cancelar"
       );
       return;
@@ -246,29 +229,31 @@ export default function MyCarsTab() {
 
   const openSaleModal = (vehicle: Vehicle) => {
     setSelectedVehicle(vehicle);
-    setFinalPrice(vehicle.price?.toString() || "");
-    setBuyerName("");
+    setFinalPrice(vehicle.price ? String(Math.round(Number(vehicle.price))) : "");
+    setLeadToSync(null); // que no quede el de una venta anterior
     setBuyerSearchQuery("");
     setBuyerSearchResults([]);
     setSelectedBuyer(null);
     setSaleModalVisible(true);
   };
 
-  useEffect(() => {
-    if (loading) {
-      setShowSkeleton(true);
-    } else {
-      const t = setTimeout(() => setShowSkeleton(false), 500);
-      return () => clearTimeout(t);
-    }
-  }, [loading]);
-
+  // Se llega desde un interesado con "Vendido": abre la venta una sola vez.
   useEffect(() => {
     if (!saleVehicleId || !myVehicles.length) return;
     const veh = myVehicles.find((v) => v.id === saleVehicleId);
     if (!veh) return;
     openSaleModal(veh);
-  }, [saleVehicleId, myVehicles]);
+    if (saleBuyerId) {
+      getDoc(doc(db, "users", saleBuyerId))
+        .then((snap) => {
+          if (!snap.exists()) return;
+          setLeadToSync({ id: leadId || "", buyerId: snap.id });
+          selectBuyer({ id: snap.id, ...snap.data() });
+        })
+        .catch((e) => console.error("Error preselecting buyer from params", e));
+    }
+    router.setParams({ saleVehicleId: undefined, saleBuyerId: undefined, leadId: undefined });
+  }, [saleVehicleId, saleBuyerId, leadId, myVehicles, router]);
 
   const searchBuyers = async (text: string) => {
     setBuyerSearchQuery(text);
@@ -278,8 +263,10 @@ export default function MyCarsTab() {
     }
     setIsSearchingBuyer(true);
     try {
-      const qEmail = query(collection(db, "users"), where("email", "==", text.toLowerCase()));
-      const snapEmail = await getDocs(qEmail);
+      // El mail es privado: solo el servidor puede buscar por mail, y tiene que ser el exacto.
+      const byEmail = /^\S+@\S+\.\S+$/.test(text.trim())
+        ? await httpsCallable<object, { user: any | null }>(getFunctions(app), "findUserByEmail")({ email: text }).then(({ data }) => data.user, (e) => { console.error("[comprador por mail]", e); return null; })
+        : null;
 
       const qName = query(collection(db, "users"),
         where("firstName", ">=", text),
@@ -289,7 +276,7 @@ export default function MyCarsTab() {
       const snapName = await getDocs(qName);
 
       const results = new Map();
-      snapEmail.forEach(d => results.set(d.id, { id: d.id, ...d.data() }));
+      if (byEmail) results.set(byEmail.id, byEmail);
       snapName.forEach(d => results.set(d.id, { id: d.id, ...d.data() }));
 
       setBuyerSearchResults(Array.from(results.values()));
@@ -302,30 +289,9 @@ export default function MyCarsTab() {
 
   const selectBuyer = (user: any) => {
     setSelectedBuyer(user);
-    setBuyerName(`${user.firstName || ""} ${user.lastName || ""}`.trim() || user.email);
     setBuyerSearchQuery("");
     setBuyerSearchResults([]);
   };
-
-  useEffect(() => {
-    const preselectBuyer = async () => {
-      if (!saleBuyerId || !saleModalVisible || selectedBuyer || !user) return;
-      try {
-        const buyerDoc = await getDoc(doc(db, "users", saleBuyerId as string));
-        if (buyerDoc.exists()) {
-          const data = { id: buyerDoc.id, ...buyerDoc.data() };
-          setLeadToSync({
-            id: (leadId as string) || "",
-            buyerId: buyerDoc.id,
-          });
-          selectBuyer(data);
-        }
-      } catch (e) {
-        console.error("Error preselecting buyer from params", e);
-      }
-    };
-    preselectBuyer();
-  }, [saleBuyerId, saleModalVisible, selectedBuyer, user, leadId]);
 
   useEffect(() => {
     if (saleModalVisible && user) {
@@ -394,8 +360,8 @@ export default function MyCarsTab() {
       const saleData: any = {
         vehicleId: selectedVehicle.id,
         sellerId: user.uid,
-        sellerName: user.displayName || user.email || "Vendedor",
-        buyerName: selectedBuyer ? buyerName : buyerSearchQuery || "Comprador Externo",
+        sellerName: user.displayName || "Vendedor",
+        buyerName: selectedBuyer ? toPerson(selectedBuyer).name : buyerSearchQuery.trim() || "Comprador Externo",
         finalPrice: parseFloat(finalPrice) || 0,
         currency: (selectedVehicle.currency as "ARS" | "USD") || "USD",
         soldAt: serverTimestamp(),
@@ -518,29 +484,91 @@ export default function MyCarsTab() {
 
   if (!user) {
     return (
-      <SafeAreaView edges={['top', 'left', 'right']} style={{ flex: 1, backgroundColor: theme.background }}>
+      <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1, backgroundColor: theme.background }}>
         <WebContainer>
-        <Header />
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
-          <Text style={{ color: theme.text, fontSize: 16, textAlign: "center" }}>
-            Para gestionar tus autos, iniciá sesión o registrate.
-          </Text>
-          <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
-            <TouchableOpacity onPress={() => router.push("/login")} style={{ backgroundColor: theme.buttonBackground, borderRadius: 999, paddingVertical: 10, paddingHorizontal: 16 }}>
-              <Text style={{ color: theme.buttonText, fontWeight: "700" }}>Iniciar sesión</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => router.push("/register")} style={{ backgroundColor: theme.accent, borderRadius: 999, paddingVertical: 10, paddingHorizontal: 16 }}>
-              <Text style={{ color: theme.buttonText, fontWeight: "700" }}>Registrarme</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+          <Header />
+          <HubTabs hub="misautos" active="mycars" />
+          <LoginPrompt icon="car-sport-outline" title="Vendé tu auto en MatchCars" text="Entrá a tu cuenta para publicarlo y ver cuántos lo miran, lo guardan y te hacen ofertas." />
         </WebContainer>
       </SafeAreaView>
     );
   }
 
+  const plan = profile?.plan ?? "free";
+  const canSeePriceTag = ["pro_plus", "pro_dealer"].some((p) => plan.includes(p));
+  const inputStyle = { minHeight: 50, backgroundColor: theme.background, color: theme.text, paddingHorizontal: 14, borderRadius: 14, fontSize: 16, fontFamily: "Inter_500Medium" } as const;
+  const labelStyle = { color: theme.text, fontSize: 15, fontWeight: "700" } as const;
+
+  const renderBuyer = (buyer: any, trailing: React.ReactNode, onPress?: () => void) => {
+    const person = toPerson(buyer);
+    return (
+      <Pressable key={buyer.id} onPress={onPress} disabled={!onPress} accessibilityRole={onPress ? "button" : undefined} style={{ minHeight: 56, flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 6 }}>
+        <View style={{ width: 40, height: 40, borderRadius: 20, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: theme.accentSoft }}>
+          {person.photoUrl
+            ? <Image source={{ uri: person.photoUrl }} style={{ width: 40, height: 40 }} contentFit="cover" />
+            : <Text style={{ color: theme.accentSoftText, fontSize: 14, fontWeight: "800" }}>{person.initials}</Text>}
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text numberOfLines={1} style={{ color: theme.text, fontSize: 15, fontWeight: "700" }}>{person.name}</Text>
+        </View>
+        {trailing}
+      </Pressable>
+    );
+  };
+
+  const salePrice = Number(finalPrice) || 0;
+  const visibleGroups = groupCounts.filter((g) => g.count > 0);
+
+  const listHeader = (
+    <View style={{ gap: 12, paddingBottom: 14 }}>
+      {Platform.OS === "web" && !isDealerPlan(plan) && (
+        <DownloadAppBanner message="Descargá la App para gestionar mejor tus ventas" />
+      )}
+      {myVehicles.length > 0 && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <Pressable onPress={() => router.push("/(screens)/subscribe")} accessibilityRole="button" accessibilityHint="Abre los planes" style={{ flex: 1, minHeight: 44, justifyContent: "center" }}>
+            <Text style={{ color: theme.text, fontSize: 15, fontWeight: "700" }}>
+              {totalVehiclesCount} de {pubLimit} {pubLimit === 1 ? "publicación" : "publicaciones"}
+            </Text>
+            <Text style={{ color: theme.textMuted, fontSize: 14 }}>
+              {quotaLimit === Infinity ? "Destacados sin límite" : quotaLimit > 0 ? `${featuredCount} de ${quotaLimit} destacados` : "Ver planes para publicar más"}
+              {profile?.salesCount ? ` · ${profile.salesCount} ${profile.salesCount === 1 ? "venta" : "ventas"}` : ""}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={handleShareProfile}
+            accessibilityRole="button"
+            accessibilityLabel="Compartir mi perfil"
+            style={({ pressed }) => ({ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, borderRadius: 14, backgroundColor: theme.card, opacity: pressed ? 0.7 : 1 })}
+          >
+            <Ionicons name="share-outline" size={18} color={theme.accent} />
+            <Text style={{ color: theme.text, fontSize: 14, fontWeight: "700" }}>Compartir</Text>
+          </Pressable>
+        </View>
+      )}
+      {visibleGroups.length > 1 && (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {visibleGroups.map((g) => {
+            const selected = g.key === activeGroup.key;
+            return (
+              <Pressable
+                key={g.key}
+                onPress={() => setPickedGroup(g.key)}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 14, borderRadius: 14, borderWidth: 1.5, borderColor: selected ? theme.accent : theme.border, backgroundColor: selected ? theme.accentSoft : "transparent" }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: "700", color: selected ? theme.accentSoftText : theme.text }}>{g.label} {g.count}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={{ flex: 1, backgroundColor: theme.background }}>
+    <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1, backgroundColor: theme.background }}>
       <CustomAlert
         visible={alertVisible}
         title={alertConfig.title}
@@ -553,577 +581,113 @@ export default function MyCarsTab() {
         cancelText={alertConfig.cancelText}
       />
       <WebContainer>
-      <Header />
-      <View style={{ padding: 16, flex: 1 }}>
-        {Platform.OS === 'web' && !isDealerPlan(profile?.plan) && (
-            <View style={{ marginBottom: 16 }}>
-                <DownloadAppBanner message="Descargá la App para gestionar mejor tus ventas" />
-            </View>
-        )}
-        {/* Stats Bar */}
-        <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginBottom: 20, backgroundColor: theme.card, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: theme.inputBackground }}>
-             <View style={{ alignItems: 'center' }}>
-                <Text style={{ color: theme.title, fontSize: 20, fontWeight: '700' }}>{myVehicles.filter(v => v.published).length}</Text>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }}>Publicados</Text>
-             </View>
-             <View style={{ height: '100%', width: 1, backgroundColor: theme.inputBackground }} />
-             <View style={{ alignItems: 'center' }}>
-                <Text style={{ color: theme.title, fontSize: 20, fontWeight: '700' }}>{profile?.salesCount || 0}</Text>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }}>Ventas</Text>
-             </View>
-        </View>
-
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-          <View style={{ flexDirection: 'row', gap: 8, flex: 1 }}>
-            <TouchableOpacity 
-              onPress={() => router.push("/(screens)/add-car")} 
-              style={{ 
-                backgroundColor: theme.accent, 
-                borderRadius: 12, 
-                paddingVertical: 12, 
-                paddingHorizontal: 16, 
-                alignItems: "center",
-                flexDirection: "row",
-                gap: 8,
-                flex: 1,
-                justifyContent: "center"
-              }}
-            >
-              <Ionicons name="add-circle" size={24} color={theme.buttonText} />
-              <Text style={{ color: theme.buttonText, fontWeight: "700", fontSize: 16 }}>Publicar auto</Text>
-            </TouchableOpacity>
-            
-            <TouchableOpacity onPress={handleShareProfile} style={{ backgroundColor: theme.card, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 16, alignItems: "center", borderWidth: 1, borderColor: theme.inputBackground, justifyContent: "center" }}>
-              <Ionicons name="share-outline" size={24} color={theme.text} />
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        <View style={{ flexDirection: "row", justifyContent: "space-around", alignItems: "center", marginBottom: 10, backgroundColor: theme.card, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: theme.inputBackground }}>
-             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }}>Publicaciones:</Text>
-                <Text style={{ color: theme.text, fontWeight: "700", fontSize: 13 }}>
-                   {pubLimit === Infinity ? "Ilimitadas" : `${totalVehiclesCount} / ${pubLimit}`}
-                </Text>
-             </View>
-             <View style={{ width: 1, height: 16, backgroundColor: theme.inputBackground }} />
-             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }}>Destacados:</Text>
-                <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 13 }}>
-                   {quotaLimit === Infinity ? "Ilimitados" : `${featuredCount} / ${quotaLimit}`}
-                </Text>
-             </View>
-        </View>
-
-        <View style={{ flexDirection: "row", marginBottom: 12, backgroundColor: theme.card, borderRadius: 999, padding: 4, borderWidth: 1, borderColor: theme.inputBackground }}>
-          <TouchableOpacity
-            onPress={() => setActiveFilter("published")}
-            style={{
-              flex: 1,
-              paddingVertical: 8,
-              borderRadius: 999,
-              backgroundColor: activeFilter === "published" ? theme.accent : "transparent",
-              alignItems: "center",
-              justifyContent: "center"
-            }}
-          >
-            <Text style={{ color: activeFilter === "published" ? "#FFF" : theme.text, fontSize: 12, fontWeight: "700" }}>
-              Publicados
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setActiveFilter("review")}
-            style={{
-              flex: 1,
-              paddingVertical: 8,
-              borderRadius: 999,
-              backgroundColor: activeFilter === "review" ? theme.accent : "transparent",
-              alignItems: "center",
-              justifyContent: "center"
-            }}
-          >
-            <Text style={{ color: activeFilter === "review" ? "#FFF" : theme.text, fontSize: 12, fontWeight: "700" }}>
-              En revisión
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setActiveFilter("rejected")}
-            style={{
-              flex: 1,
-              paddingVertical: 8,
-              borderRadius: 999,
-              backgroundColor: activeFilter === "rejected" ? theme.accent : "transparent",
-              alignItems: "center",
-              justifyContent: "center"
-            }}
-          >
-            <Text style={{ color: activeFilter === "rejected" ? "#FFF" : theme.text, fontSize: 12, fontWeight: "700" }}>
-              Rechazados
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setActiveFilter("sold")}
-            style={{
-              flex: 1,
-              paddingVertical: 8,
-              borderRadius: 999,
-              backgroundColor: activeFilter === "sold" ? theme.accent : "transparent",
-              alignItems: "center",
-              justifyContent: "center"
-            }}
-          >
-            <Text style={{ color: activeFilter === "sold" ? "#FFF" : theme.text, fontSize: 12, fontWeight: "700" }}>
-              Vendidos
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {showSkeleton ? (
-          <SkeletonList count={4} />
-        ) : filteredVehicles.length === 0 ? (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 20 }}>
-             <Ionicons name="car-sport-outline" size={48} color={theme.textMuted} />
-             <Text style={{ color: theme.text, marginTop: 12, fontSize: 16, textAlign: "center", fontWeight: "600" }}>
-               Todavía no publicaste ningún auto.
-             </Text>
-             <Text style={{ color: theme.textMuted, marginTop: 8, fontSize: 14, textAlign: "center", lineHeight: 20 }}>
-               Publicar es gratis y te ayudamos a llegar a más compradores interesados.
-             </Text>
-          </View>
-        ) : (
-          <FlatList
-            style={{ marginTop: 12, flex: 1 }}
-            contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}
-            data={filteredVehicles}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item }) => (
-              <View style={{ marginBottom: 12 }}>
-                <CarCard
-                  vehicle={item}
-                  hideLike
-                  showEdit
-                  showMetrics={item.published && !!(profile?.plan && profile.plan !== 'free')}
-                  showPriceAnalysis={item.published && !!(profile?.plan && ['pro_plus', 'pro_dealer'].some(p => profile.plan.includes(p)))}
-                />
-                {/* Stats row */}
-                {item.published && item.status === "available" && (
-                  <View style={{ flexDirection: "row", backgroundColor: theme.card, marginHorizontal: 0, marginTop: -4, borderBottomLeftRadius: 12, borderBottomRightRadius: 12, paddingVertical: 8, paddingHorizontal: 16, gap: 20, borderTopWidth: 1, borderTopColor: theme.background }}>
-                    {[
-                      { icon: "eye-outline", value: (item as any).views ?? 0, label: "vistas" },
-                      { icon: "heart-outline", value: item.likesCount ?? 0, label: "likes" },
-                      { icon: "pricetag-outline", value: (item as any).offerCount ?? 0, label: "ofertas" },
-                    ].map(s => (
-                      <View key={s.label} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                        <Ionicons name={s.icon as any} size={14} color={theme.textMuted} />
-                        <Text style={{ color: theme.text, fontWeight: "700", fontSize: 13 }}>{s.value}</Text>
-                        <Text style={{ color: theme.textMuted, fontSize: 12 }}>{s.label}</Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
-
-                {/* Status Indicators */}
-                {!item.published && (item.status === "pending" || item.status === "pending_review") && (
-                   <View style={{ marginTop: 4, marginBottom: 6, backgroundColor: "#F59E0B", padding: 10, borderRadius: 12, alignItems: "center", flexDirection: "row", justifyContent: "center", gap: 8 }}>
-                      <Ionicons name="time-outline" size={20} color="#FFF" />
-                      <Text style={{ color: "#FFF", fontWeight: "700" }}>Pendiente de Aprobación</Text>
-                   </View>
-                )}
-                
-                {!item.published && item.status === "rejected" && (
-                   <View style={{ marginTop: 4, marginBottom: 6, backgroundColor: "#EF4444", padding: 10, borderRadius: 12 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
-                          <Ionicons name="alert-circle-outline" size={20} color="#FFF" />
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ color: "#FFF", fontWeight: "700" }}>Publicación rechazada</Text>
-                            {item.rejectionReason ? (
-                              <Text style={{ color: "#FFF", marginTop: 2, fontSize: 13 }}>
-                                Motivo: {item.rejectionReason}
-                              </Text>
-                            ) : null}
-                          </View>
-                        </View>
-                        <TouchableOpacity
-                          onPress={() => {
-                            router.push({
-                              pathname: "/car/[id]" as any,
-                              params: { id: item.id, edit: "true" },
-                            });
-                          }}
-                          style={{
-                            paddingHorizontal: 12,
-                            paddingVertical: 6,
-                            borderRadius: 999,
-                            backgroundColor: "#FFF"
-                          }}
-                        >
-                          <Text style={{ color: "#EF4444", fontWeight: "700", fontSize: 13 }}>Corregir</Text>
-                        </TouchableOpacity>
-                      </View>
-                   </View>
-                )}
-                {!item.published && item.status === "rejected_limit" && (
-                   <View style={{ marginTop: 4, marginBottom: 6, backgroundColor: "#F97316", padding: 10, borderRadius: 12 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1 }}>
-                          <Ionicons name="lock-closed-outline" size={20} color="#FFF" />
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ color: "#FFF", fontWeight: "700" }}>Límite de plan alcanzado</Text>
-                            <Text style={{ color: "#FFF", fontSize: 12, marginTop: 2 }}>
-                              {item.rejectedReason || "Actualizá tu plan para publicar más autos."}
-                            </Text>
-                          </View>
-                        </View>
-                        <TouchableOpacity
-                          onPress={() => router.push("/(screens)/subscribe")}
-                          style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: "#FFF" }}
-                        >
-                          <Text style={{ color: "#F97316", fontWeight: "700", fontSize: 13 }}>Mejorar plan</Text>
-                        </TouchableOpacity>
-                      </View>
-                   </View>
-                )}
-                {!item.published && item.status === "blocked" && (
-                   <View style={{ marginTop: 4, marginBottom: 6, backgroundColor: "#EF4444", padding: 10, borderRadius: 12, alignItems: "center", flexDirection: "row", justifyContent: "center", gap: 8 }}>
-                      <Ionicons name="ban-outline" size={20} color="#FFF" />
-                      <Text style={{ color: "#FFF", fontWeight: "700" }}>Bloqueado por Administración</Text>
-                   </View>
-                )}
-
-                {/* Feature Toggle Control */}
-                {item.published && profile?.plan && (
-                  <View style={{ 
-                    flexDirection: "row", 
-                    alignItems: "center", 
-                    justifyContent: "space-between", 
-                    backgroundColor: theme.card, 
-                    marginTop: 4, 
-                    marginBottom: 8,
-                    padding: 10,
-                    borderBottomLeftRadius: 14,
-                    borderBottomRightRadius: 14,
-                    borderTopWidth: 1,
-                    borderTopColor: theme.background
-                  }}>
-                    <View>
-                        <Text style={{ color: item.isFeatured && getDaysRemaining(item.featuredAt) === 0 ? "#FF6B35" : theme.text, fontSize: 12 }}>
-                        {item.isFeatured
-                            ? getDaysRemaining(item.featuredAt) === 0
-                                ? "⚠️ Destacado expirado"
-                                : "🌟 Destacado activo"
-                            : "☆ Destacar publicación"}
-                        </Text>
-                        {item.isFeatured && (
-                            <Text style={{ color: getDaysRemaining(item.featuredAt) === 0 ? "#FF6B35" : getDaysRemaining(item.featuredAt) <= 1 ? "#FFA500" : theme.textMuted, fontSize: 10, marginTop: 2 }}>
-                                {getDaysRemaining(item.featuredAt) === 0
-                                    ? "Renovalo para seguir destacado"
-                                    : getDaysRemaining(item.featuredAt) === 1
-                                        ? "Vence mañana"
-                                        : `Quedan ${getDaysRemaining(item.featuredAt)} días`}
-                            </Text>
-                        )}
-                    </View>
-                    <TouchableOpacity 
-                      onPress={() => handleToggleFeature(item)}
-                      style={{ 
-                        backgroundColor: item.isFeatured ? theme.inputBackground : theme.accent, 
-                        paddingHorizontal: 12, 
-                        paddingVertical: 6, 
-                        borderRadius: 6 
-                      }}
-                    >
-                      <Text style={{ 
-                        color: item.isFeatured ? theme.text : "#FFF", 
-                        fontSize: 12, 
-                        fontWeight: "700" 
-                      }}>
-                        {item.isFeatured ? "Quitar" : "Destacar"}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-
-                {/* Financing Button */}
-                {item.published && item.status !== "sold" && (
-                  <TouchableOpacity
-                    onPress={() => router.push({ pathname: "/(screens)/car-financing/[id]" as any, params: { id: item.id } })}
-                    style={{
-                      marginTop: 4,
-                      marginBottom: 4,
-                      backgroundColor: item.financing?.downPayment || item.acceptsFinancing ? "#EFF6FF" : theme.inputBackground,
-                      padding: 10,
-                      borderRadius: 12,
-                      alignItems: "center",
-                      flexDirection: "row",
-                      justifyContent: "center",
-                      gap: 6,
-                      borderWidth: 1,
-                      borderColor: item.financing?.downPayment || item.acceptsFinancing ? "#1D4ED8" : theme.badgeBorder,
-                    }}
-                  >
-                    <Ionicons name="cash-outline" size={16} color={item.financing?.downPayment || item.acceptsFinancing ? "#1D4ED8" : theme.textMuted} />
-                    <Text style={{ color: item.financing?.downPayment || item.acceptsFinancing ? "#1D4ED8" : theme.textMuted, fontWeight: "700", fontSize: 13 }}>
-                      {item.financing?.downPayment || item.acceptsFinancing ? "Editar Financiación" : "Agregar Financiación"}
-                    </Text>
-                    {(item.financing?.downPayment || item.financing?.monthlyPayment) && (
-                      <View style={{ backgroundColor: "#1D4ED8", borderRadius: 10, paddingHorizontal: 6, paddingVertical: 2 }}>
-                        <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "800" }}>ACTIVA</Text>
-                      </View>
-                    )}
-                  </TouchableOpacity>
-                )}
-
-                {/* Estadísticas del auto */}
-                {item.published && item.status !== "sold" && item.status !== "reserved" && (
-                  <TouchableOpacity
-                    onPress={() => router.push({ pathname: "/(screens)/car-stats/[id]" as any, params: { id: item.id } })}
-                    style={{
-                      marginTop: 4,
-                      marginBottom: 4,
-                      backgroundColor: theme.inputBackground,
-                      padding: 10,
-                      borderRadius: 12,
-                      alignItems: "center",
-                      flexDirection: "row",
-                      justifyContent: "center",
-                      gap: 6,
-                      borderWidth: 1,
-                      borderColor: theme.badgeBorder,
-                    }}
-                  >
-                    <Ionicons name="stats-chart" size={16} color={theme.textMuted} />
-                    <Text style={{ color: theme.textMuted, fontWeight: "700", fontSize: 13 }}>Ver estadísticas</Text>
-                    {typeof item.views === "number" && item.views > 0 && (
-                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>· {item.views} visitas</Text>
-                    )}
-                  </TouchableOpacity>
-                )}
-
-                {/* Mark as Sold Button */}
-                {item.published && item.status !== "sold" && (
-                  <TouchableOpacity
-                    onPress={() => openSaleModal(item)}
-                    style={{
-                      marginTop: 4,
-                      backgroundColor: "#2ecc71",
-                      padding: 10,
-                      borderRadius: 12,
-                      alignItems: "center",
-                      flexDirection: "row",
-                      justifyContent: "center",
-                      gap: 8
-                    }}
-                  >
-                    <Text style={{ color: "#FFF", fontWeight: "700" }}>🤝 Marcar como Vendido</Text>
-                  </TouchableOpacity>
-                )}
-                
-                {item.status === "sold" && (
-                   <View style={{ marginTop: 4, marginBottom: 6, backgroundColor: theme.card, padding: 10, borderRadius: 12, alignItems: "center" }}>
-                      <Text style={{ color: "#2ecc71", fontWeight: "700" }}>✅ Vendido</Text>
-                   </View>
-                )}
-
-                {item.status === "reserved" && (
-                   <View style={{ marginTop: 4, marginBottom: 6, backgroundColor: theme.card, padding: 10, borderRadius: 12, alignItems: "center", flexDirection: "row", justifyContent: "center", gap: 8 }}>
-                      <Ionicons name="time-outline" size={18} color="#F59E0B" />
-                      <Text style={{ color: "#F59E0B", fontWeight: "700" }}>Reservado — esperando que el comprador confirme la entrega</Text>
-                   </View>
-                )}
-              </View>
-            )}
-          />
-        )}
-
-        {/* Sale Modal */}
-        <Modal
-          visible={saleModalVisible}
-          transparent
-          animationType="slide"
-          onRequestClose={() => setSaleModalVisible(false)}
-        >
-          <KeyboardAvoidingView 
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
-            style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "center", padding: 20 }}
-          >
-            <View style={{ backgroundColor: theme.card, borderRadius: 20, padding: 20, maxWidth: 500, width: "100%", alignSelf: "center" }}>
-              <Text style={{ color: theme.title, fontSize: 20, fontWeight: "700", marginBottom: 16, textAlign: "center" }}>
-                ¡Felicitaciones por la venta! 🎉
-              </Text>
-              
-              <Text style={{ color: theme.text, marginBottom: 8 }}>Precio final de venta ({selectedVehicle?.currency})</Text>
-              <TextInput
-                value={finalPrice}
-                onChangeText={setFinalPrice}
-                keyboardType="numeric"
-                style={{
-                  backgroundColor: theme.inputBackground,
-                  color: theme.text,
-                  padding: 12,
-                  borderRadius: 10,
-                  marginBottom: 16,
-                  fontSize: 16
-                }}
-                placeholder="Ej: 15000"
-                placeholderTextColor={theme.textMuted}
+        <Header />
+        <HubTabs hub="misautos" active="mycars" />
+        <FlatList
+          style={{ flex: 1 }}
+          contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 16, paddingTop: 4, paddingBottom: 24 }}
+          data={loading ? [] : filteredVehicles}
+          keyExtractor={(item) => item.id}
+          ListHeaderComponent={listHeader}
+          ListEmptyComponent={
+            loading ? (
+              <View accessibilityLabel="Cargando tus autos"><CarCardSkeleton /><CarCardSkeleton /></View>
+            ) : myVehicles.length === 0 ? (
+              <EmptyState
+                icon="car-sport-outline"
+                title="Todavía no publicaste ningún auto"
+                text="Publicar es gratis. Vas a ver acá cuántos lo miran, lo guardan y te hacen ofertas."
+                action={{ label: "Publicar mi auto", onPress: () => router.push("/(screens)/add-car") }}
+                secondary={{ label: "¿Cuánto vale mi auto?", onPress: () => router.push("/(screens)/tasador") }}
               />
+            ) : (
+              <EmptyState icon="car-sport-outline" title={activeGroup.empty} text="Elegí otro grupo de arriba para ver el resto de tus autos." />
+            )
+          }
+          renderItem={({ item }) => (
+            <MyCarCard
+              vehicle={item}
+              showPriceAnalysis={canSeePriceTag}
+              featuredNeverExpires={quotaLimit === Infinity}
+              onFeature={() => handleToggleFeature(item)}
+              onSold={() => openSaleModal(item)}
+            />
+          )}
+        />
 
-              <Text style={{ color: theme.text, marginBottom: 8 }}>Nombre del comprador (opcional)</Text>
-              
-              {!selectedBuyer ? (
-                <View>
-                  <TextInput
-                    value={buyerSearchQuery}
-                    onChangeText={searchBuyers}
-                    style={{
-                      backgroundColor: theme.inputBackground,
-                      color: theme.text,
-                      padding: 12,
-                      borderRadius: 10,
-                      marginBottom: buyerSearchResults.length > 0 ? 0 : 24,
-                      fontSize: 16
-                    }}
-                    placeholder="Buscar usuario (nombre o email)"
-                    placeholderTextColor={theme.textMuted}
-                  />
-                  {isSearchingBuyer && <ActivityIndicator color={theme.accent} style={{ marginTop: 8 }} />}
-                  {buyerSearchResults.length > 0 && (
-                     <View style={{ backgroundColor: theme.card, maxHeight: 150, borderWidth: 1, borderColor: theme.inputBackground, borderBottomLeftRadius: 10, borderBottomRightRadius: 10 }}>
-                        <FlatList
-                          data={buyerSearchResults}
-                          keyExtractor={(item) => item.id}
-                          renderItem={({ item }) => (
-                            <TouchableOpacity 
-                              onPress={() => selectBuyer(item)}
-                              style={{ padding: 12, borderBottomWidth: 1, borderBottomColor: theme.background }}
-                            >
-                                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                                    <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: item.avatarColor || theme.accent, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-                                        {item.photoURL || item.avatar ? (
-                                            <Image source={{ uri: item.photoURL || item.avatar }} style={{ width: 32, height: 32 }} />
-                                        ) : (
-                                            <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "700" }}>
-                                                {item.initials || (item.firstName ? item.firstName.charAt(0) : "?")}
-                                            </Text>
-                                        )}
-                                    </View>
-                                    <View>
-                                        <Text style={{ color: theme.text, fontWeight: "600" }}>{item.firstName} {item.lastName}</Text>
-                                        <Text style={{ color: theme.textMuted, fontSize: 12 }}>{item.email}</Text>
-                                    </View>
-                                </View>
-                            </TouchableOpacity>
-                          )}
-                        />
-                     </View>
-                  )}
+        <Modal visible={saleModalVisible} transparent animationType="slide" onRequestClose={() => setSaleModalVisible(false)}>
+          <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(17,24,39,0.55)" }}>
+            <Pressable style={{ flex: 1, minHeight: 40 }} onPress={() => setSaleModalVisible(false)} accessibilityRole="button" accessibilityLabel="Cerrar" />
+            <View style={{ flexShrink: 1, width: "100%", maxWidth: 560, alignSelf: "center", backgroundColor: theme.card, borderTopLeftRadius: 26, borderTopRightRadius: 26 }}>
+              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 20, paddingBottom: 34, gap: 10 }}>
+                <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 26, lineHeight: 31, fontWeight: "800", letterSpacing: -0.8 }}>
+                  ¡<Text style={{ color: theme.accent, fontWeight: "800" }}>Vendiste</Text> tu {selectedVehicle?.brand} {selectedVehicle?.model}!
+                </Text>
+                <Text style={{ color: theme.textMuted, fontSize: 15, lineHeight: 21, marginBottom: 4 }}>El aviso deja de verse y la venta suma a tu historial.</Text>
 
-                  {recentBuyers.length > 0 && !buyerSearchQuery && (
-                    <View style={{ marginTop: 16 }}>
-                      <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 8, fontWeight: "700" }}>SUGERIDOS (CHATS RECIENTES)</Text>
-                      {loadingRecent ? (
-                          <ActivityIndicator color={theme.accent} />
-                      ) : (
-                            <View style={{ backgroundColor: theme.inputBackground, borderRadius: 10, overflow: 'hidden' }}>
-                                {recentBuyers.map((item, index) => (
-                                    <TouchableOpacity 
-                                        key={item.id}
-                                        onPress={() => selectBuyer(item)}
-                                        style={{ 
-                                            padding: 12, 
-                                            borderBottomWidth: index === recentBuyers.length - 1 ? 0 : 1, 
-                                            borderBottomColor: theme.background,
-                                            flexDirection: "row",
-                                            alignItems: "center",
-                                            gap: 10
-                                        }}
-                                    >
-                                        <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: item.avatarColor || theme.accent, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-                                            {item.photoURL || item.avatar ? (
-                                                <Image source={{ uri: item.photoURL || item.avatar }} style={{ width: 32, height: 32 }} />
-                                            ) : (
-                                                <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "700" }}>
-                                                    {item.initials || (item.firstName ? item.firstName.charAt(0) : "?")}
-                                                </Text>
-                                            )}
-                                        </View>
-                                        <View>
-                                            <Text style={{ color: theme.text, fontWeight: "600" }}>{item.firstName} {item.lastName}</Text>
-                                            <Text style={{ color: theme.textMuted, fontSize: 12 }}>{item.email}</Text>
-                                        </View>
-                                    </TouchableOpacity>
-                                ))}
-                            </View>
-                        )}
-                    </View>
-                  )}
+                <Text style={labelStyle}>¿A cuánto lo vendiste? ({selectedVehicle?.currency === "USD" ? "dólares" : "pesos"})</Text>
+                <TextInput
+                  value={finalPrice ? Number(finalPrice).toLocaleString("es-AR") : ""}
+                  onChangeText={(t) => setFinalPrice(t.replace(/\D/g, "").slice(0, 12))}
+                  keyboardType="number-pad"
+                  inputAccessoryViewButtonLabel="Listo"
+                  accessibilityLabel="Precio final de venta"
+                  style={[inputStyle, { fontSize: 20, fontFamily: "Inter_800ExtraBold" }]}
+                  placeholder="0"
+                  placeholderTextColor={theme.textMuted}
+                />
 
-                  <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 4, marginBottom: 16 }}>
-                    Si no encontrás al usuario, podés ingresar el nombre manualmente abajo:
-                  </Text>
-                  <TextInput
-                    value={buyerName}
-                    onChangeText={setBuyerName}
-                    style={{
-                      backgroundColor: theme.inputBackground,
-                      color: theme.text,
-                      padding: 12,
-                      borderRadius: 10,
-                      marginBottom: 24,
-                      fontSize: 16
-                    }}
-                    placeholder="Nombre manual (si no tiene usuario)"
-                    placeholderTextColor={theme.textMuted}
-                  />
+                <Text style={[labelStyle, { marginTop: 8 }]}>¿Quién lo compró? (opcional)</Text>
+                {selectedBuyer ? (
+                  renderBuyer(
+                    selectedBuyer,
+                    <Pressable onPress={() => setSelectedBuyer(null)} accessibilityRole="button" style={{ minHeight: 44, justifyContent: "center", paddingLeft: 12 }}>
+                      <Text style={{ color: theme.accent, fontSize: 15, fontWeight: "800" }}>Cambiar</Text>
+                    </Pressable>,
+                  )
+                ) : (
+                  <>
+                    <TextInput
+                      value={buyerSearchQuery}
+                      onChangeText={searchBuyers}
+                      accessibilityLabel="Nombre del comprador"
+                      style={inputStyle}
+                      placeholder="Escribí su nombre"
+                      placeholderTextColor={theme.textMuted}
+                    />
+                    {(isSearchingBuyer || loadingRecent) && <ActivityIndicator color={theme.accent} />}
+                    {buyerSearchQuery
+                      ? buyerSearchResults.map((b) => renderBuyer(b, null, () => selectBuyer(b)))
+                      : recentBuyers.length > 0 && (
+                        <View>
+                          <Text style={{ color: theme.textMuted, fontSize: 14, fontWeight: "600" }}>Hablaste hace poco con</Text>
+                          {recentBuyers.slice(0, 5).map((b) => renderBuyer(b, null, () => selectBuyer(b)))}
+                        </View>
+                      )}
+                    <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>Si tiene cuenta, elegilo de la lista y va a poder calificarte. Si no, alcanza con el nombre.</Text>
+                  </>
+                )}
+
+                <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
+                  <Pressable onPress={() => setSaleModalVisible(false)} accessibilityRole="button" style={{ flex: 1, minHeight: 52, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: theme.background }}>
+                    <Text style={{ color: theme.text, fontSize: 16, fontWeight: "800" }}>Cancelar</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={confirmSale}
+                    disabled={submittingSale || !salePrice}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: submittingSale || !salePrice }}
+                    style={{ flex: 1.4, minHeight: 52, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: theme.buttonBackground, opacity: submittingSale || !salePrice ? 0.5 : 1 }}
+                  >
+                    {submittingSale
+                      ? <ActivityIndicator color={theme.buttonText} />
+                      : <Text style={{ color: theme.buttonText, fontSize: 16, fontWeight: "800" }}>Registrar venta</Text>}
+                  </Pressable>
                 </View>
-              ) : (
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: theme.inputBackground, padding: 12, borderRadius: 10, marginBottom: 24 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                     <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: selectedBuyer.avatarColor || theme.accent, alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-                        {selectedBuyer.photoURL || selectedBuyer.avatar ? (
-                            <Image source={{ uri: selectedBuyer.photoURL || selectedBuyer.avatar }} style={{ width: 32, height: 32 }} />
-                        ) : (
-                            <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "700" }}>
-                                {selectedBuyer.initials || (selectedBuyer.firstName ? selectedBuyer.firstName.charAt(0) : "?")}
-                            </Text>
-                        )}
-                     </View>
-                     <View>
-                         <Text style={{ color: theme.text, fontWeight: "700" }}>{selectedBuyer.firstName} {selectedBuyer.lastName}</Text>
-                         <Text style={{ color: theme.textMuted, fontSize: 12 }}>{selectedBuyer.email}</Text>
-                     </View>
-                  </View>
-                  <TouchableOpacity onPress={() => setSelectedBuyer(null)}>
-                    <Text style={{ color: theme.accent, fontWeight: "600" }}>Cambiar</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              <View style={{ flexDirection: "row", gap: 12 }}>
-                <TouchableOpacity 
-                  onPress={() => setSaleModalVisible(false)}
-                  style={{ flex: 1, padding: 14, borderRadius: 12, backgroundColor: theme.buttonBackground, alignItems: "center" }}
-                >
-                  <Text style={{ color: theme.text, fontWeight: "700" }}>Cancelar</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity 
-                  onPress={confirmSale}
-                  disabled={submittingSale}
-                  style={{ flex: 1, padding: 14, borderRadius: 12, backgroundColor: "#2ecc71", alignItems: "center" }}
-                >
-                  {submittingSale ? (
-                    <ActivityIndicator color="#FFF" />
-                  ) : (
-                    <Text style={{ color: "#FFF", fontWeight: "700" }}>Confirmar Venta</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
+              </ScrollView>
             </View>
           </KeyboardAvoidingView>
         </Modal>
-      </View>
       </WebContainer>
     </SafeAreaView>
   );

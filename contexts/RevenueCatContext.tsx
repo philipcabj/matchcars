@@ -35,7 +35,7 @@ interface RevenueCatContextValue {
   customerInfo: CustomerInfo | null;
   isPro: boolean; // Si tiene el entitlement activo
   purchasePackage: (pack: PurchasesPackage) => Promise<{ customerInfo: CustomerInfo }>;
-  restorePurchases: () => Promise<void>;
+  restorePurchases: () => Promise<boolean>;
   checkTrialOrIntroductoryPriceEligibility: (productIdentifiers: string[]) => Promise<{[key: string]: any}>;
   debugInfo: {
     initError: string | null;
@@ -153,15 +153,13 @@ export function RevenueCatProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // Devuelve si hay una suscripción activa; si la tienda falla, avisa con un error.
   const restorePurchases = async () => {
-    if (Platform.OS === 'web') return;
-    try {
-      if (!debugInfo.isConfigured || !Purchases) return;
-      const info = await Purchases.restorePurchases();
-      setCustomerInfo(info);
-    } catch (e) {
-      logger.log("Error restoring purchases:", e);
-    }
+    if (Platform.OS === 'web') return false;
+    if (!debugInfo.isConfigured || !Purchases) throw new Error("RevenueCat no está configurado");
+    const info = await Purchases.restorePurchases();
+    setCustomerInfo(info);
+    return Object.keys(info.entitlements.active).length > 0;
   };
 
   const checkTrialOrIntroductoryPriceEligibility = async (productIdentifiers: string[]) => {

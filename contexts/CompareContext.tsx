@@ -26,7 +26,7 @@ export function CompareProvider({ children }: { children: React.ReactNode }) {
       setSelectedVehicles(prev => prev.filter(v => v.id !== vehicle.id));
     } else {
       if (selectedVehicles.length >= 3) {
-        Alert.alert("Límite Alcanzado", "Solo puedes comparar hasta 3 vehículos a la vez.");
+        Alert.alert("Ya elegiste 3 autos", "Sacá uno de la comparación para sumar otro.");
         return;
       }
       setSelectedVehicles(prev => [...prev, vehicle]);

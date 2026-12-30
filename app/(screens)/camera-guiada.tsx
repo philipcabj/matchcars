@@ -1,24 +1,13 @@
 import { useTheme } from "@/contexts/ThemeContext";
-import { setGuidedPhotos } from "@/lib/cameraHandoff";
+import { setGuidedPhotos, SHOTS } from "@/lib/cameraHandoff";
 import { Ionicons } from "@expo/vector-icons";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { Image } from "expo-image";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import React, { useRef, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, TouchableOpacity, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 import { SafeAreaView } from "react-native-safe-area-context";
-
-// Las 8 tomas que se le piden a un vendedor. La primera es la portada.
-const SHOTS: { key: string; label: string; tip: string }[] = [
-  { key: "frente", label: "Frente", tip: "De frente, el auto centrado y completo." },
-  { key: "34-del", label: "3/4 delantero", tip: "Desde una esquina delantera, para ver frente y lateral." },
-  { key: "lateral", label: "Lateral", tip: "De costado, todo el auto en el cuadro." },
-  { key: "34-tras", label: "3/4 trasero", tip: "Desde una esquina trasera." },
-  { key: "interior", label: "Interior", tip: "Butacas delanteras y tablero desde la puerta." },
-  { key: "tablero", label: "Tablero", tip: "El tablero con el cuentakilómetros visible." },
-  { key: "motor", label: "Motor", tip: "Capó abierto, motor completo." },
-  { key: "baul", label: "Baúl", tip: "Baúl abierto y vacío si se puede." },
-];
 
 export default function CameraGuiadaScreen() {
   const { theme } = useTheme();
@@ -26,19 +15,20 @@ export default function CameraGuiadaScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
   const [photos, setPhotos] = useState<(string | null)[]>(Array(SHOTS.length).fill(null));
-  const [current, setCurrent] = useState(0);
+  const { shot: firstShot } = useLocalSearchParams<{ shot?: string }>();
+  const [current, setCurrent] = useState(() => Math.max(0, SHOTS.findIndex((s) => s.key === firstShot)));
   const [busy, setBusy] = useState(false);
 
   const takenCount = photos.filter(Boolean).length;
   const shot = SHOTS[current];
 
   const finish = () => {
-    const uris = photos.filter((u): u is string => !!u);
-    if (uris.length === 0) {
+    const taken = photos.flatMap((uri, i) => (uri ? [{ uri, shot: SHOTS[i].key }] : []));
+    if (taken.length === 0) {
       router.back();
       return;
     }
-    setGuidedPhotos(uris);
+    setGuidedPhotos(taken);
     router.back();
   };
 
@@ -101,7 +91,7 @@ export default function CameraGuiadaScreen() {
       {/* Overlay */}
       <SafeAreaView style={{ position: "absolute", top: 0, left: 0, right: 0 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingTop: 8 }}>
-          <TouchableOpacity onPress={() => router.back()} hitSlop={10}>
+          <TouchableOpacity onPress={finish} hitSlop={10} accessibilityRole="button" accessibilityLabel="Volver a la publicación">
             <Ionicons name="close" size={28} color="#fff" />
           </TouchableOpacity>
           <Text style={{ color: "#fff", fontWeight: "700", fontSize: 14 }}>

@@ -42,7 +42,8 @@ import {
 } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import React, { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Image, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Image, ScrollView, Switch, TextInput, TouchableOpacity, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 type Currency = "ARS" | "USD";
@@ -366,7 +367,7 @@ export function WebDealerAddCarForm() {
     try {
       setLoading(true);
 
-      if (priceSuggestion.avg > 0 && priceNum > priceSuggestion.avg * 1.5) {
+      if (priceSuggestion.avg > 0 && priceNum > priceSuggestion.max * 1.5) {
         showAlert(
           "Precio muy alto",
           "El precio que cargaste está más de 50% por encima del valor de mercado estimado. Revisá el precio sugerido y ajustalo para publicar.",
@@ -394,7 +395,7 @@ export function WebDealerAddCarForm() {
       }
 
       const isDealer = isDealerPlan(plan);
-      const userName = isDealer && sellerProfile?.agencyName ? sellerProfile.agencyName : (user.displayName || user.email || "Agencia");
+      const userName = isDealer && sellerProfile?.agencyName ? sellerProfile.agencyName : (user.displayName || "Agencia");
 
       const vehicleData = {
         userId,
@@ -641,7 +642,7 @@ export function WebDealerAddCarForm() {
                   Promedio de mercado: {currency} {Math.round(priceSuggestion.avg).toLocaleString("es-AR")}
                 </Text>
                 <Text style={{ color: theme.textMuted, fontSize: 10 }}>
-                  {priceSuggestion.count} publicaciones similares · Min {priceSuggestion.min.toLocaleString("es-AR")} – Max {priceSuggestion.max.toLocaleString("es-AR")}
+                  {priceSuggestion.source === "listings" ? `${priceSuggestion.count} publicaciones similares` : "Guía de precios"} · Min {priceSuggestion.min.toLocaleString("es-AR")} – Max {priceSuggestion.max.toLocaleString("es-AR")}
                 </Text>
               </View>
               <Text style={{ color: theme.textMuted, fontSize: 10 }}>Tocar para aplicar</Text>

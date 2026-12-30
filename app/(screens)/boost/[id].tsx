@@ -1,183 +1,113 @@
-import { CustomAlert } from "@/components/CustomAlert";
-import { Header } from "@/components/Header";
 import { CarCard } from "@/components/cards/carcard";
+import { Header } from "@/components/Header";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { Text } from "@/components/ui/Text";
+import { cardElevation } from "@/config/theme";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRevenueCat } from "@/contexts/RevenueCatContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { db } from "@/lib/firebase";
+import { toVehicle } from "@/lib/toVehicle";
+import type { Vehicle } from "@/types/vehicle";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { doc, getDoc, serverTimestamp, updateDoc } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+
+const BENEFITS: { icon: keyof typeof Ionicons.glyphMap; text: string }[] = [
+  { icon: "arrow-up-circle-outline", text: "Sale antes que los demás en la app y en la web" },
+  { icon: "star-outline", text: "Lleva la etiqueta Destacado" },
+  { icon: "time-outline", text: "Dura 7 días" },
+];
 
 export default function BoostScreen() {
-  const { id } = useLocalSearchParams();
+  const { id } = useLocalSearchParams<{ id: string }>();
   const { theme } = useTheme();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { user, profile } = useAuth();
-  const { currentOffering, purchasePackage } = useRevenueCat();
-  
-  const [vehicle, setVehicle] = useState<any>(null);
+  const { currentOffering, purchasePackage, isReady } = useRevenueCat();
+
+  const [vehicle, setVehicle] = useState<Vehicle | null>(null);
   const [loading, setLoading] = useState(true);
-  const [purchasing, setPurchasing] = useState(false);
-  const [alertConfig, setAlertConfig] = useState({ 
-    visible: false, 
-    title: "", 
-    message: "", 
-    type: "info" as "success" | "error" | "info" | "warning",
-    onClose: () => {}
-  });
-
-  const showAlert = (title: string, message: string, type: "success" | "error" | "info" | "warning" = "info", onClose = () => {}) => {
-    setAlertConfig({ visible: true, title, message, type, onClose });
-  };
-
-  const closeAlert = () => {
-    setAlertConfig(prev => ({ ...prev, visible: false }));
-    if (alertConfig.onClose) alertConfig.onClose();
-  };
+  const [busy, setBusy] = useState(false);
+  const [paid, setPaid] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    if (id) fetchVehicle();
+    getDoc(doc(db, "vehicles", id))
+      .then((snap) => { if (snap.exists()) setVehicle(toVehicle(snap.id, snap.data())); })
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, [id]);
 
-  const fetchVehicle = async () => {
+  const pkg = currentOffering?.availablePackages.find((p) => p.identifier === "matchcars_boost_7days");
+  const isAdmin = profile?.role === "admin";
+  const canFeature = !!pkg || isAdmin || paid;
+
+  const feature = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    let charged = paid;
     try {
-      const docRef = doc(db, "vehicles", id as string);
-      const snap = await getDoc(docRef);
-      if (snap.exists()) {
-        setVehicle({ id: snap.id, ...snap.data() });
-      } else {
-        showAlert("Error", "Auto no encontrado", "error", () => router.back());
+      if (pkg && !charged) {
+        await purchasePackage(pkg);
+        charged = true;
+        setPaid(true);
       }
-    } catch (e) {
-        console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handlePurchase = async () => {
-    if (purchasing) return;
-    
-    // Buscar paquete en RevenueCat (identificador hipotético)
-    const pkg = currentOffering?.availablePackages.find(p => p.identifier === "matchcars_boost_7days"); 
-    
-    // Fallback para Admin o Desarrollo si no hay paquete configurado
-    const isAdmin = profile?.role === 'admin';
-    
-    if (!pkg && !isAdmin) {
-        showAlert("No disponible", "El paquete de Boost no está disponible actualmente en la tienda.", "warning");
-        return;
-    }
-
-    setPurchasing(true);
-    try {
-        if (pkg) {
-            await purchasePackage(pkg);
-        } else if (isAdmin) {
-            // Simulación para admin
-            await new Promise(r => setTimeout(r, 1000));
-        }
-
-        // Success: Update Firestore
-        const ref = doc(db, "vehicles", id as string);
-        await updateDoc(ref, {
-            isFeatured: true,
-            featuredAt: serverTimestamp(),
-            boostType: "paid_7_days"
-        });
-        
-        showAlert("¡Éxito!", "Tu auto ha sido destacado por 7 días.", "success", () => router.push("/(tabs)/mycars"));
+      await updateDoc(doc(db, "vehicles", id), { isFeatured: true, featuredAt: serverTimestamp(), boostType: "paid_7_days" });
+      setDone(true);
     } catch (e: any) {
-        if (!e.userCancelled) {
-            showAlert("Error", "No se pudo completar la compra.", "error");
-        }
+      // Si ya se cobró, el botón pasa a "Terminar de destacar" y no vuelve a cobrar.
+      // shortcut: eso se pierde si cierra la pantalla; al activar la venta de verdad, que lo destaque el servidor.
+      if (charged) setError("El pago salió bien, pero no pudimos destacar el auto. Tocá de nuevo: no te vamos a volver a cobrar.");
+      else if (!e?.userCancelled) setError("No se pudo hacer la compra. No te cobramos nada.");
     } finally {
-        setPurchasing(false);
+      setBusy(false);
     }
   };
 
-  if (loading) return <ActivityIndicator style={{flex:1, backgroundColor: theme.background}} color={theme.accent} />;
-  if (!vehicle) return null;
-
-  // Precio a mostrar (mock si no hay paquete)
-  const pkg = currentOffering?.availablePackages.find(p => p.identifier === "matchcars_boost_7days");
-  const priceString = pkg?.product.priceString || "USD $4.99";
+  const goBack = () => router.dismissTo("/(tabs)/mycars");
+  const mine = !!vehicle && (vehicle.userId === user?.uid || isAdmin);
+  const button = (label: string, onPress: () => void) => (
+    <Pressable onPress={onPress} disabled={busy} accessibilityRole="button" accessibilityState={{ busy }} style={({ pressed }) => ({ minHeight: 54, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: theme.buttonBackground, opacity: pressed ? 0.8 : 1 })}>
+      {busy ? <ActivityIndicator color={theme.buttonText} /> : <Text style={{ color: theme.buttonText, fontSize: 17, fontWeight: "800" }}>{label}</Text>}
+    </Pressable>
+  );
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <Header title="Potenciar Publicación" showBack />
-      <ScrollView contentContainerStyle={{ padding: 16 }}>
-        <Text style={{ color: theme.text, fontSize: 16, marginBottom: 16, lineHeight: 22 }}>
-            Destacá tu auto para que aparezca primero en las búsquedas y vendas más rápido.
-        </Text>
-        
-        <View style={{ pointerEvents: "none", opacity: 0.9, marginBottom: 24 }}>
-             <CarCard vehicle={vehicle} hideLike />
-        </View>
-
-        <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 20, borderWidth: 1, borderColor: theme.accent, elevation: 4 }}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                <Text style={{ color: theme.text, fontSize: 18, fontWeight: "700" }}>Boost Semanal</Text>
-                <View style={{ backgroundColor: "#FFD700", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}>
-                    <Text style={{ color: "#000", fontWeight: "800", fontSize: 12 }}>PREMIUM</Text>
-                </View>
-            </View>
-            
-            <View style={{ gap: 12, marginBottom: 24 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <View style={{ backgroundColor: theme.badgeBackground, padding: 6, borderRadius: 8 }}>
-                        <Ionicons name="rocket" size={20} color={theme.accent} />
-                    </View>
-                    <Text style={{ color: theme.text, flex: 1 }}>Posicionamiento prioritario en listados</Text>
-                </View>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <View style={{ backgroundColor: theme.badgeBackground, padding: 6, borderRadius: 8 }}>
-                        <Ionicons name="eye" size={20} color={theme.accent} />
-                    </View>
-                    <Text style={{ color: theme.text, flex: 1 }}>Hasta 5x más visitas de interesados</Text>
-                </View>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <View style={{ backgroundColor: theme.badgeBackground, padding: 6, borderRadius: 8 }}>
-                        <Ionicons name="time" size={20} color={theme.accent} />
-                    </View>
-                    <Text style={{ color: theme.text, flex: 1 }}>Duración: 7 días corridos</Text>
-                </View>
-            </View>
-
-            <TouchableOpacity 
-                onPress={handlePurchase}
-                disabled={purchasing}
-                style={{ backgroundColor: theme.accent, paddingVertical: 16, borderRadius: 12, alignItems: "center", flexDirection: "row", justifyContent: "center", gap: 8 }}
-            >
-                {purchasing ? (
-                    <ActivityIndicator color="#FFF" />
-                ) : (
-                    <>
-                        <Text style={{ color: "#FFF", fontSize: 16, fontWeight: "700" }}>
-                            Contratar por {priceString}
-                        </Text>
-                        <Ionicons name="arrow-forward" size={20} color="#FFF" />
-                    </>
-                )}
-            </TouchableOpacity>
-            <Text style={{ textAlign: "center", color: theme.textMuted, fontSize: 12, marginTop: 12 }}>
-                Pago único. No es una suscripción recurrente.
-            </Text>
-        </View>
-
-      </ScrollView>
-
-      <CustomAlert 
-        visible={alertConfig.visible}
-        title={alertConfig.title}
-        message={alertConfig.message}
-        type={alertConfig.type}
-        onClose={closeAlert}
-      />
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions />
+      {loading || !isReady ? <ActivityIndicator color={theme.accent} style={{ flex: 1 }} />
+      : !mine ? <EmptyState icon="car-outline" title="No encontramos este auto" text="Puede que ya no exista o que estés sin conexión." action={{ label: "Ir a mis autos", onPress: goBack }} />
+      : done ? <EmptyState icon="star" title="Tu auto está destacado" text="Durante 7 días sale antes que los demás." action={{ label: "Ir a mis autos", onPress: goBack }} />
+      : (
+        <ScrollView contentContainerStyle={{ width: "100%", maxWidth: 560, alignSelf: "center", paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 16) + 12, gap: 14 }}>
+          <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>Que lo vean <Text style={{ color: theme.accent }}>primero</Text></Text>
+          <View pointerEvents="none" style={{ marginBottom: -12 }}><CarCard vehicle={vehicle!} hideLike hideCompare horizontal compact /></View>
+          <View style={{ ...cardElevation, backgroundColor: theme.card, borderRadius: 24, padding: 18, gap: 16 }}>
+            <Text style={{ color: theme.title, fontSize: 20, lineHeight: 25, fontWeight: "800", letterSpacing: -0.5 }}>Si lo destacás</Text>
+            {BENEFITS.map((b) => (
+              <View key={b.text} style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <Ionicons name={b.icon} size={24} color={theme.accentBright} />
+                <Text style={{ flex: 1, color: theme.text, fontSize: 16, lineHeight: 22, fontWeight: "600" }}>{b.text}</Text>
+              </View>
+            ))}
+            {!!error && <Text accessibilityRole="alert" style={{ color: theme.error, fontSize: 15, lineHeight: 21, fontWeight: "600" }}>{error}</Text>}
+            {!canFeature && <Text style={{ color: theme.textMuted, fontSize: 15, lineHeight: 21 }}>Por ahora los destacados vienen con los planes: 5 por mes con PRO y 15 con PRO Plus.</Text>}
+            {canFeature
+              ? button(paid ? "Terminar de destacar" : pkg ? `Destacar por ${pkg.product.priceString}` : "Destacar (admin)", feature)
+              : button("Ver los planes", () => router.push("/(screens)/subscribe"))}
+            {!!pkg && !paid && <Text style={{ color: theme.textMuted, fontSize: 14, textAlign: "center" }}>Es un solo pago, no una suscripción.</Text>}
+          </View>
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }

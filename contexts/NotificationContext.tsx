@@ -232,6 +232,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         "price_alert_notifications",
         "offer_notifications",
         "rating_notifications",
+        "system_notifications",
       ];
 
       for (const sub of subcollections) {
@@ -255,6 +256,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const clearNotifications = async () => {
     if (!user) return;
+    // Si lo que se limpia quedara sin leer, la campanita seguiría marcando avisos que ya no se ven.
+    await markNotificationsAsRead();
     try {
       await setDoc(doc(db, "users", user.uid), { notificationsClearedAt: serverTimestamp() }, { merge: true });
       setClearedAt({ toMillis: () => Date.now() }); 

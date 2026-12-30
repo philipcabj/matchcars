@@ -9,183 +9,129 @@
 // reimplementar la transacción + calificación acá con reglas de seguridad
 // que asumen un usuario logueado.
 import { Header } from "@/components/Header";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { Text } from "@/components/ui/Text";
+import { cardElevation } from "@/config/theme";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
-import { useLocalSearchParams } from "expo-router";
-import React, { useEffect, useState } from "react";
-import { ActivityIndicator, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import React, { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Pressable, TextInput, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 const CONFIRM_DELIVERY_API = "https://matchcars.app/api/confirm-delivery";
 
-type LoadState =
-  | { status: "loading" }
-  | { status: "not_found" }
-  | { status: "invalid_token" }
-  | { status: "already_confirmed" }
-  | { status: "ready"; brand?: string; model?: string; year?: number; sellerName: string }
-  | { status: "error" };
+type Sale = { vehicle?: { brand?: string; model?: string; year?: number }; sellerName: string };
+type State = "loading" | "ready" | "not_found" | "invalid_token" | "already_confirmed" | "error" | "done";
+
+const MESSAGES = {
+  not_found: { icon: "help-circle-outline", title: "No encontramos esta venta", text: "Pedile a la agencia que te muestre el código de nuevo." },
+  invalid_token: { icon: "qr-code-outline", title: "Este código no sirve", text: "Pedile a la agencia que te muestre uno nuevo." },
+  already_confirmed: { icon: "checkmark-circle-outline", title: "Ya estaba confirmada", text: "Esta entrega ya se confirmó. ¡Disfrutá tu auto!" },
+  done: { icon: "checkmark-circle-outline", title: "¡Entrega confirmada!", text: "Gracias por calificar. ¡Disfrutá tu auto!" },
+  error: { icon: "cloud-offline-outline", title: "No pudimos cargar la venta", text: "Revisá tu conexión y probá de nuevo." },
+};
 
 export default function ConfirmarEntregaScreen() {
   const { theme } = useTheme();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { vehicleId, token } = useLocalSearchParams<{ vehicleId: string; token: string }>();
-  const [state, setState] = useState<LoadState>({ status: "loading" });
+  const [state, setState] = useState<State>("loading");
+  const [sale, setSale] = useState<Sale | null>(null);
   const [score, setScore] = useState(0);
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
+  const [error, setError] = useState("");
 
-  useEffect(() => {
-    if (!vehicleId) return;
-    (async () => {
-      try {
-        const res = await fetch(`${CONFIRM_DELIVERY_API}?vehicleId=${vehicleId}&token=${token ?? ""}`);
-        const data = await res.json();
-        if (data.state === "ready") {
-          setState({ status: "ready", brand: data.vehicle?.brand, model: data.vehicle?.model, year: data.vehicle?.year, sellerName: data.sellerName });
-        } else if (data.state === "not_found" || data.state === "invalid_token" || data.state === "already_confirmed") {
-          setState({ status: data.state });
-        } else {
-          setState({ status: "error" });
-        }
-      } catch {
-        setState({ status: "error" });
-      }
-    })();
+  const load = useCallback(async () => {
+    setState("loading");
+    try {
+      const res = await fetch(`${CONFIRM_DELIVERY_API}?vehicleId=${encodeURIComponent(vehicleId)}&token=${encodeURIComponent(token ?? "")}`);
+      const data = await res.json();
+      setSale(data);
+      setState(["ready", "not_found", "invalid_token", "already_confirmed"].includes(data.state) ? data.state : "error");
+    } catch {
+      setState("error");
+    }
   }, [vehicleId, token]);
 
+  useEffect(() => { load(); }, [load]);
+
   const submit = async () => {
-    if (!score) {
-      setSubmitError("Elegí una puntuación para el vendedor antes de confirmar.");
-      return;
-    }
     setSubmitting(true);
-    setSubmitError(null);
+    setError("");
     try {
       const res = await fetch(CONFIRM_DELIVERY_API, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ vehicleId, token, score, comment }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || "No pudimos confirmar la entrega.");
-      setDone(true);
-    } catch (e: any) {
-      setSubmitError(e?.message ?? "Error desconocido");
+      const data = await res.json().catch(() => null);
+      if (res.ok) setState("done");
+      else setError(data?.error || "No pudimos confirmar la entrega. Probá de nuevo.");
+    } catch {
+      setError("No se pudo confirmar. Revisá tu conexión y probá de nuevo.");
     } finally {
       setSubmitting(false);
     }
   };
 
+  const goHome = () => router.replace("/(tabs)");
+  const card = { ...cardElevation, backgroundColor: theme.card, borderRadius: 24, padding: 18 };
+  const disabled = !score || submitting;
+  const car = [sale?.vehicle?.brand, sale?.vehicle?.model, sale?.vehicle?.year].filter(Boolean).join(" ");
+
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <Header title="Confirmar entrega" showBack />
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }}>
-        {state.status === "loading" && (
-          <View style={{ paddingVertical: 40, alignItems: "center" }}>
-            <ActivityIndicator color={theme.accent} />
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions onBackPress={() => (router.canGoBack() ? router.back() : goHome())} />
+      {state === "loading" ? (
+        <ActivityIndicator color={theme.accent} style={{ flex: 1 }} />
+      ) : state !== "ready" ? (
+        <EmptyState {...MESSAGES[state]} action={state === "error" ? { label: "Probar de nuevo", onPress: load } : { label: "Ir al inicio", onPress: goHome }} />
+      ) : (
+        <KeyboardAwareScrollView keyboardShouldPersistTaps="handled" extraScrollHeight={24} contentContainerStyle={{ width: "100%", maxWidth: 560, alignSelf: "center", paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 16) + 12, gap: 14 }}>
+          <View style={{ gap: 4 }}>
+            <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>¿Ya tenés <Text style={{ color: theme.accent }}>tu auto?</Text></Text>
+            <Text style={{ color: theme.textMuted, fontSize: 16, lineHeight: 23 }}>Confirmá solo si {sale?.sellerName || "el vendedor"} ya te lo entregó.</Text>
           </View>
-        )}
-
-        {state.status === "not_found" && (
-          <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 20, alignItems: "center" }}>
-            <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>No encontramos esta venta.</Text>
-            <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 6, textAlign: "center" }}>
-              Verificá el link o pedile a la agencia que te muestre el código de nuevo.
-            </Text>
-          </View>
-        )}
-
-        {state.status === "invalid_token" && (
-          <View style={{ backgroundColor: "#EF444415", borderRadius: 16, padding: 20, alignItems: "center", borderWidth: 1, borderColor: "#EF444444" }}>
-            <Text style={{ color: "#EF4444", fontWeight: "700", fontSize: 14 }}>Este link no es válido.</Text>
-            <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 6, textAlign: "center" }}>
-              Pedile a la agencia que te muestre el código de confirmación de nuevo.
-            </Text>
-          </View>
-        )}
-
-        {state.status === "already_confirmed" && (
-          <View style={{ backgroundColor: "#10B98115", borderRadius: 16, padding: 20, alignItems: "center", borderWidth: 1, borderColor: "#10B98144" }}>
-            <Ionicons name="checkmark-circle" size={32} color="#10B981" />
-            <Text style={{ color: "#10B981", fontWeight: "700", fontSize: 14, marginTop: 8 }}>Esta entrega ya fue confirmada.</Text>
-            <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 4 }}>Gracias — ¡disfrutá tu auto!</Text>
-          </View>
-        )}
-
-        {state.status === "error" && (
-          <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 20, alignItems: "center" }}>
-            <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Algo salió mal.</Text>
-            <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 6, textAlign: "center" }}>Probá de nuevo en un momento.</Text>
-          </View>
-        )}
-
-        {state.status === "ready" && !done && (
-          <>
-            <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 20, alignItems: "center" }}>
-              <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: "700", letterSpacing: 0.5, textTransform: "uppercase" }}>
-                Confirmar entrega
-              </Text>
-              <Text style={{ color: theme.text, fontWeight: "800", fontSize: 17, marginTop: 6, textAlign: "center" }}>
-                {[state.brand, state.model, state.year].filter(Boolean).join(" ")}
-              </Text>
-              <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 6, textAlign: "center" }}>
-                ¿Confirmás que recibiste este auto de {state.sellerName}?
-              </Text>
+          {!!car && (
+            <View style={[card, { flexDirection: "row", alignItems: "center", gap: 14 }]}>
+              <Ionicons name="car-sport" size={28} color={theme.accent} />
+              <Text style={{ flex: 1, color: theme.title, fontSize: 20, lineHeight: 25, fontWeight: "800", letterSpacing: -0.6 }}>{car}</Text>
             </View>
-
-            <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 20 }}>
-              <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14, marginBottom: 10 }}>Puntuá al vendedor</Text>
-              <View style={{ flexDirection: "row", justifyContent: "center", gap: 10, marginBottom: 14 }}>
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <TouchableOpacity key={n} onPress={() => setScore(n)}>
-                    <Ionicons name={n <= score ? "star" : "star-outline"} size={34} color="#F59E0B" />
-                  </TouchableOpacity>
-                ))}
-              </View>
-              <TextInput
-                value={comment}
-                onChangeText={setComment}
-                placeholder="Comentario (opcional)"
-                placeholderTextColor={theme.textMuted}
-                multiline
-                style={{
-                  borderWidth: 1,
-                  borderColor: theme.border ?? "#E5E7EB",
-                  borderRadius: 10,
-                  padding: 10,
-                  color: theme.text,
-                  fontSize: 13,
-                  minHeight: 60,
-                  marginBottom: 12,
-                }}
-              />
-              {submitError && <Text style={{ color: "#EF4444", fontSize: 12, marginBottom: 10 }}>{submitError}</Text>}
-              <TouchableOpacity
-                onPress={submit}
-                disabled={submitting}
-                style={{ backgroundColor: theme.accent, borderRadius: 10, paddingVertical: 12, alignItems: "center", opacity: submitting ? 0.7 : 1 }}
-              >
-                <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 14 }}>
-                  {submitting ? "Confirmando…" : "Confirmar entrega y calificación"}
-                </Text>
-              </TouchableOpacity>
-              <Text style={{ color: theme.textMuted, fontSize: 11, textAlign: "center", marginTop: 8 }}>
-                Hace falta puntuar para poder confirmar.
-              </Text>
+          )}
+          <View style={[card, { gap: 14 }]}>
+            <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 20, lineHeight: 25, fontWeight: "800", letterSpacing: -0.6 }}>¿Cómo te atendieron?</Text>
+            <View accessibilityRole="radiogroup" style={{ flexDirection: "row", justifyContent: "center" }}>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <Pressable key={n} onPress={() => setScore(n)} accessibilityRole="radio" accessibilityState={{ checked: n === score }} accessibilityLabel={`${n} ${n === 1 ? "estrella" : "estrellas"}`} style={{ width: 54, height: 54, alignItems: "center", justifyContent: "center" }}>
+                  <Ionicons name={n <= score ? "star" : "star-outline"} size={38} color={theme.accentBright} />
+                </Pressable>
+              ))}
             </View>
-          </>
-        )}
-
-        {done && (
-          <View style={{ backgroundColor: "#10B98115", borderRadius: 16, padding: 20, alignItems: "center", borderWidth: 1, borderColor: "#10B98144" }}>
-            <Ionicons name="checkmark-circle" size={32} color="#10B981" />
-            <Text style={{ color: "#10B981", fontWeight: "700", fontSize: 14, marginTop: 8 }}>¡Listo! Entrega confirmada.</Text>
-            <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 4 }}>Gracias por calificar — ¡disfrutá tu auto!</Text>
+            <TextInput
+              value={comment}
+              onChangeText={setComment}
+              accessibilityLabel="Comentario"
+              placeholder="Contá cómo fue (opcional)"
+              placeholderTextColor={theme.textMuted}
+              multiline
+              submitBehavior="blurAndSubmit"
+              returnKeyType="done"
+              maxLength={500}
+              style={{ minHeight: 88, borderRadius: 14, borderWidth: 1, borderColor: theme.badgeBorder, paddingHorizontal: 14, paddingVertical: 12, textAlignVertical: "top", fontFamily: "Inter_500Medium", fontSize: 16, color: theme.inputText, backgroundColor: theme.inputBackground }}
+            />
           </View>
-        )}
-      </ScrollView>
+          {!!error && <Text accessibilityLiveRegion="polite" style={{ color: theme.error, fontSize: 15, lineHeight: 21, fontWeight: "600", textAlign: "center" }}>{error}</Text>}
+          <Pressable onPress={submit} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled, busy: submitting }} style={({ pressed }) => ({ minHeight: 54, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: theme.buttonBackground, opacity: disabled ? 0.5 : pressed ? 0.8 : 1 })}>
+            <Text style={{ color: theme.buttonText, fontSize: 18, fontWeight: "800", letterSpacing: -0.3 }}>{submitting ? "Confirmando…" : score ? "Sí, ya lo tengo" : "Elegí las estrellas"}</Text>
+          </Pressable>
+        </KeyboardAwareScrollView>
+      )}
     </SafeAreaView>
   );
 }

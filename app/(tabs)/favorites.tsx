@@ -1,19 +1,26 @@
 import { CarCard } from "@/components/cards/carcard";
+import { MatchCard } from "@/components/cards/MatchCard";
+import { EmptyState, LoginPrompt } from "@/components/ui/EmptyState";
+import { SkeletonList } from "@/components/SkeletonLoader";
 import { CustomAlert } from "@/components/CustomAlert";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
 import { Header } from "@/components/Header";
+import { HubTabs } from "@/components/HubTabs";
 import { WebContainer } from "@/components/WebContainer";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { db } from "@/lib/firebase";
-import { sendNotificationEmail } from "@/lib/mail";
+import { toPerson } from "@/lib/person";
+import { toVehicle } from "@/lib/toVehicle";
+import { useMatches } from "@/hooks/useMatches";
 import type { Vehicle } from "@/types/vehicle";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { arrayRemove, arrayUnion, collection, deleteDoc, doc, getDoc, getDocs, increment, onSnapshot, query, serverTimestamp, setDoc, Timestamp, updateDoc, where } from "firebase/firestore";
+import { arrayRemove, collection, deleteDoc, doc, getDoc, increment, onSnapshot, updateDoc } from "firebase/firestore";
 import { loadFavoritesCache, saveFavoritesCache } from "@/lib/offlineCache";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, FlatList, Platform, Text, TouchableOpacity, View, RefreshControl } from "react-native";
+import { FlatList, Platform, Pressable, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 export default function FavoritesTab() {
@@ -22,10 +29,10 @@ export default function FavoritesTab() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
+  const [idsLoaded, setIdsLoaded] = useState(false);
   const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
   const [favVehicles, setFavVehicles] = useState<Vehicle[]>([]);
-  const [likesRemaining, setLikesRemaining] = useState<number>(10);
-  const [refreshing, setRefreshing] = useState(false);
+  const { matches } = useMatches();
   const [alertConfig, setAlertConfig] = useState({ 
     visible: false, 
     title: "", 
@@ -42,8 +49,6 @@ export default function FavoritesTab() {
     setAlertConfig(prev => ({ ...prev, visible: false }));
     if (alertConfig.onClose) alertConfig.onClose();
   };
-
-  // Nota: no usar early return antes de hooks para evitar violar reglas de hooks
 
   // Seed from cache on mount
   useEffect(() => {
@@ -64,28 +69,20 @@ export default function FavoritesTab() {
 
   // Suscripción a favoritos del usuario
   useEffect(() => {
+    setIdsLoaded(false);
     if (!user) {
       setFavoriteIds([]);
+      setFavVehicles([]);
       setLoading(false);
       return;
     }
     setLoading(true);
     const favRef = collection(db, "users", user.uid, "favorites");
     const unsubFav = onSnapshot(favRef, (snap) => {
-      const ids: string[] = [];
-      let todayCount = 0;
-      const start = new Date();
-      start.setHours(0, 0, 0, 0);
-      snap.forEach((d) => {
-        ids.push(d.id);
-        const data = d.data() as any;
-        const ts: Timestamp | undefined = data?.createdAt;
-        if (ts && ts.toDate() >= start) {
-          todayCount += 1;
-        }
-      });
-      setFavoriteIds(ids);
-      setLikesRemaining(Math.max(0, 10 - todayCount));
+      // Lo último que guardaste va primero.
+      const time = (d: (typeof snap.docs)[number]) => d.data().createdAt?.seconds ?? Infinity;
+      setFavoriteIds([...snap.docs].sort((a, b) => time(b) - time(a)).map((d) => d.id));
+      setIdsLoaded(true);
       setIsOffline(false);
     }, () => {
       setIsOffline(true);
@@ -97,7 +94,8 @@ export default function FavoritesTab() {
   // Suscribir a cada vehicle favorito para ver cambios en tiempo real
   useEffect(() => {
     const unsubs: (() => void)[] = [];
-    setFavVehicles([]);
+    if (!idsLoaded) return; // mientras tanto se ve lo guardado en el teléfono
+    setFavVehicles((prev) => prev.filter((v) => favoriteIds.includes(v.id)));
     if (favoriteIds.length === 0) {
       setLoading(false);
       return;
@@ -119,40 +117,8 @@ export default function FavoritesTab() {
                 return others;
             }
 
-            const mapped: Vehicle = {
-              id: snap.id,
-              brand: data.brand,
-              model: data.model,
-              version: data.version ?? undefined,
-              year: data.year,
-              price: data.price,
-              currency: data.currency,
-              km: data.km,
-              coverImage: data.coverImage ?? data.images?.cover ?? undefined,
-              additionalImages: data.additionalImages ?? data.images?.gallery ?? undefined,
-              city: data.location?.city ?? data.city,
-              province: data.location?.province ?? data.province,
-              location: data.location ? {
-                latitude: data.location.latitude ?? undefined,
-                longitude: data.location.longitude ?? undefined,
-                address: data.location.address ?? undefined,
-                city: data.location.city ?? undefined,
-                province: data.location.province ?? undefined,
-              } : undefined,
-              userId: data.userId,
-              userName: data.userName,
-              createdAt: data.createdAt,
-              published: data.published,
-              isFeatured: data.isFeatured,
-              status: data.status,
-            } as any;
-            
-            // Filter
-            if (mapped.status === "blocked" || mapped.status === "rejected" || data.deleted === true) {
-                return others;
-            }
-
-            return [...others, mapped];
+            if (data.deleted === true) return others;
+            return [...others, toVehicle(snap.id, data)];
           }
           return others;
         });
@@ -163,7 +129,7 @@ export default function FavoritesTab() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [favoriteIds, blockedUserIds]);
+  }, [idsLoaded, favoriteIds, blockedUserIds]);
 
   const [sellerProfiles, setSellerProfiles] = useState<Record<string, { name: string }>>({});
 
@@ -179,13 +145,7 @@ export default function FavoritesTab() {
         await Promise.all(idsToFetch.map(async (uid) => {
             try {
                 const userDoc = await getDoc(doc(db, "users", uid));
-                if (userDoc.exists()) {
-                    const data = userDoc.data();
-                    const name = data.displayName || data.firstName ? `${data.firstName || ""} ${data.lastName || ""}`.trim() : "Usuario";
-                    profiles[uid] = { name: name || "Usuario" };
-                } else {
-                    profiles[uid] = { name: "Usuario" };
-                }
+                profiles[uid] = { name: toPerson(userDoc.data()).name };
             } catch (e) {
                 profiles[uid] = { name: "Usuario" };
             }
@@ -196,171 +156,93 @@ export default function FavoritesTab() {
     fetchSellerProfiles();
   }, [favVehicles]);
 
-  const toggleFavorite = async (vehicleId: string, vehicleOwnerId?: string) => {
-    if (!user) {
-      router.push("/login");
+  const removeFavorite = async (vehicleId: string) => {
+    if (!user) return;
+    const vRef = doc(db, "vehicles", vehicleId);
+    try {
+      await deleteDoc(doc(db, "users", user.uid, "favorites", vehicleId));
+    } catch {
+      showAlert("No se pudo quitar", "Revisá tu conexión y probá de nuevo.", "error");
       return;
     }
-    const ref = doc(db, "users", user.uid, "favorites", vehicleId);
-    const vRef = doc(db, "vehicles", vehicleId);
-    const isFav = favoriteIds.includes(vehicleId);
-    if (isFav) {
-      await deleteDoc(ref);
-      try {
-        await updateDoc(vRef, {
-          likedBy: arrayRemove(user.uid),
-          likesCount: increment(-1)
-        });
-      } catch {
-        try {
-          await updateDoc(vRef, { likedBy: arrayRemove(user.uid) });
-        } catch {}
-      }
-      showAlert("Favorito eliminado", "El auto fue quitado de tus favoritos.", "info");
-    } else {
-      const start = new Date();
-      start.setHours(0, 0, 0, 0);
-      const favRef = collection(db, "users", user.uid, "favorites");
-      const q = query(favRef, where("createdAt", ">=", Timestamp.fromDate(start)));
-      const snap = await getDocs(q);
-      if (snap.size >= 10) {
-        showAlert("Límite diario", "Sólo podés dar hasta 10 likes por día.", "warning");
-        return;
-      }
-      await setDoc(ref, { vehicleId, createdAt: serverTimestamp(), userId: user.uid, vehicleOwnerId: vehicleOwnerId ?? null });
-      try {
-        await updateDoc(vRef, { 
-          likedBy: arrayUnion(user.uid),
-          likesCount: increment(1) 
-        });
-      } catch {
-        // Fallback
-        try {
-          await updateDoc(vRef, { likedBy: arrayUnion(user.uid) });
-        } catch {}
-      }
-
-      // Send Notification Email
-      if (vehicleOwnerId && vehicleOwnerId !== user.uid) {
-        try {
-            const vSnap = await getDoc(vRef);
-            const vData = vSnap.data() as any;
-            const carModel = `${vData?.brand || ""} ${vData?.model || ""}`.trim();
-    
-            const myVehiclesRef = query(
-                collection(db, "vehicles"), 
-                where("userId", "==", user.uid), 
-                where("likedBy", "array-contains", vehicleOwnerId)
-            );
-            const matchSnap = await getDocs(myVehiclesRef);
-            const isMatch = !matchSnap.empty;
-    
-            const myName = (user.displayName || (user.email?.split('@')[0] ?? "Usuario")).trim();
-            
-            await sendNotificationEmail(isMatch ? "match" : "like", {
-                recipientUid: vehicleOwnerId,
-                senderName: myName,
-                senderUid: user.uid,
-                subject: isMatch ? `¡Tenés un nuevo Match con ${myName}!` : `¡A ${myName} le gustó tu auto!`,
-                carModel: carModel
-            });
-        } catch (err) {
-            console.error("Error sending notification:", err);
-        }
-      }
+    try {
+      await updateDoc(vRef, { likedBy: arrayRemove(user.uid), likesCount: increment(-1) });
+    } catch {
+      await updateDoc(vRef, { likedBy: arrayRemove(user.uid) }).catch(() => {});
     }
+    showAlert("Listo", "Sacamos el auto de tus guardados.", "info");
   };
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    setTimeout(() => setRefreshing(false), 600);
-  };
+  const sorted = [...favVehicles].sort((a, b) => favoriteIds.indexOf(a.id) - favoriteIds.indexOf(b.id));
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
+    <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1, backgroundColor: theme.background }}>
       <WebContainer>
         <Header />
-        <View style={{ padding: 16, flex: 1 }}>
-          {Platform.OS === 'web' && (
-            <View style={{ marginBottom: 16 }}>
-              <DownloadAppBanner message="Descargá la App para gestionar tus favoritos" />
-            </View>
-          )}
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", marginBottom: 8 }}>
-            <Text style={{ color: theme.textMuted }}>Te quedan {likesRemaining} likes hoy</Text>
-          </View>
-          {!user ? (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
-            <Text style={{ color: theme.text, fontSize: 16, textAlign: "center" }}>
-              Para ver tus favoritos, iniciá sesión o registrate.
-            </Text>
-            <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
-              <TouchableOpacity onPress={() => router.push("/login")} style={{ backgroundColor: theme.buttonBackground, borderRadius: 999, paddingVertical: 10, paddingHorizontal: 16 }}>
-                <Text style={{ color: theme.buttonText, fontWeight: "700" }}>Iniciar sesión</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => router.push("/register")} style={{ backgroundColor: theme.accent, borderRadius: 999, paddingVertical: 10, paddingHorizontal: 16 }}>
-                <Text style={{ color: theme.buttonText, fontWeight: "700" }}>Registrarme</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        ) : loading ? (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-            <ActivityIndicator color={theme.accent} />
-          </View>
-        ) : favVehicles.length === 0 ? (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 }}>
-            <Ionicons name="heart-outline" size={64} color={theme.textMuted} style={{ marginBottom: 16, opacity: 0.5 }} />
-            <Text style={{ color: theme.text, fontSize: 18, fontWeight: "600", marginBottom: 8, textAlign: "center" }}>
-              Todavía no tenés favoritos
-            </Text>
-            <Text style={{ color: theme.textMuted, textAlign: "center", marginBottom: 24, fontSize: 14, lineHeight: 20 }}>
-              Guardá los autos que más te gusten para compararlos o verlos más tarde. Solo vos ves esta lista.
-            </Text>
-            <TouchableOpacity 
-              onPress={() => router.push("/")}
-              style={{ 
-                backgroundColor: theme.accent, 
-                paddingVertical: 12, 
-                paddingHorizontal: 24, 
-                borderRadius: 999 
-              }}
-            >
-              <Text style={{ color: "#fff", fontWeight: "600", fontSize: 16 }}>
-                Explorar autos
-              </Text>
-            </TouchableOpacity>
-          </View>
+        <HubTabs hub="guardados" active="favorites" />
+        {!user ? (
+          <LoginPrompt icon="heart-outline" title="Guardá los autos que te gustan" text="Con tu cuenta los tenés siempre a mano y te enterás si bajan de precio." />
+        ) : loading && favVehicles.length === 0 ? (
+          <View style={{ padding: 16 }}><SkeletonList count={4} /></View>
         ) : (
-          <>
-            {isOffline && (
-              <View style={{ backgroundColor: "#92400e", flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8, marginBottom: 10 }}>
-                <Ionicons name="cloud-offline-outline" size={16} color="#fde68a" />
-                <Text style={{ color: "#fde68a", fontSize: 13, flex: 1 }}>Sin conexión — mostrando favoritos guardados</Text>
-              </View>
-            )}
           <FlatList
-            data={favVehicles}
+            data={sorted}
             keyExtractor={(item) => item.id}
+            contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 24 }}
+            ListHeaderComponent={
+              <View>
+                {Platform.OS === "web" && (
+                  <View style={{ marginBottom: 14 }}>
+                    <DownloadAppBanner message="Descargá la App para gestionar tus favoritos" />
+                  </View>
+                )}
+                {matches.length > 0 && (
+                  <View style={{ gap: 12, marginBottom: 22 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                      <Text accessibilityRole="header" style={{ fontSize: 25, lineHeight: 30, fontWeight: "800", letterSpacing: -0.8, color: theme.title }}>
+                        Hay <Text style={{ color: theme.accent, fontWeight: "800" }}>match</Text>.
+                      </Text>
+                      {matches.length > 1 && (
+                        <Pressable onPress={() => router.navigate("/(tabs)/matches")} accessibilityRole="link" style={{ minHeight: 44, justifyContent: "center", paddingLeft: 12 }}>
+                          <Text style={{ fontSize: 15, fontWeight: "800", color: theme.accent }}>Ver los {matches.length}</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                    <MatchCard match={matches[0]} />
+                  </View>
+                )}
+                {isOffline && (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, padding: 14, marginBottom: 14, backgroundColor: theme.accentSoft }}>
+                    <Ionicons name="cloud-offline-outline" size={18} color={theme.accentSoftText} />
+                    <Text style={{ flex: 1, color: theme.accentSoftText, fontSize: 14, fontWeight: "600" }}>Sin conexión. Estás viendo lo último que se cargó.</Text>
+                  </View>
+                )}
+                {matches.length > 0 && sorted.length > 0 && (
+                  <Text accessibilityRole="header" style={{ fontSize: 20, fontWeight: "800", letterSpacing: -0.5, color: theme.title, marginBottom: 10 }}>Tus guardados</Text>
+                )}
+              </View>
+            }
+            ListEmptyComponent={
+              <EmptyState
+                icon="heart-outline"
+                title="Todavía no guardaste autos"
+                text="Tocá el corazón en los que te gusten. Quedan acá para compararlos y ver si bajan de precio."
+                action={{ label: "Ver autos", onPress: () => router.navigate("/(tabs)") }}
+              />
+            }
             renderItem={({ item }) => {
-            const sellerName = item.userId ? sellerProfiles[item.userId]?.name : undefined;
-            const vehicleToRender = sellerName ? { ...item, userName: sellerName } : item;
-            return (
-              <CarCard vehicle={vehicleToRender} liked={true} onToggleLike={() => toggleFavorite(item.id, item.userId)} compact horizontal />
-            );
-          }}
-            contentContainerStyle={{ paddingBottom: 24 }}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+              const sellerName = item.userId ? sellerProfiles[item.userId]?.name : undefined;
+              return <CarCard vehicle={sellerName ? { ...item, userName: sellerName } : item} liked onToggleLike={() => removeFavorite(item.id)} compact horizontal />;
+            }}
           />
-          </>
         )}
-      </View>
-      <CustomAlert 
-        visible={alertConfig.visible}
-        title={alertConfig.title}
-        message={alertConfig.message}
-        type={alertConfig.type}
-        onClose={closeAlert}
-      />
+        <CustomAlert
+          visible={alertConfig.visible}
+          title={alertConfig.title}
+          message={alertConfig.message}
+          type={alertConfig.type}
+          onClose={closeAlert}
+        />
       </WebContainer>
     </SafeAreaView>
   );

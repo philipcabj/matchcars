@@ -1,7 +1,9 @@
-import { useTheme } from '@/contexts/ThemeContext';
-import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Text } from "@/components/ui/Text";
+import { cardElevation } from "@/config/theme";
+import { useTheme } from "@/contexts/ThemeContext";
+import { money, roundPrice } from "@/lib/money";
+import React from "react";
+import { Pressable, View } from "react-native";
 
 interface Props {
   currentPrice: number;
@@ -13,109 +15,19 @@ interface Props {
 
 export function PriceRecommendation({ currentPrice, avgPrice, currency, onLowerPrice, onIgnore }: Props) {
   const { theme } = useTheme();
-
-  const diff = ((currentPrice - avgPrice) / avgPrice) * 100;
-  
-  // Recommended range: slightly below average to average
-  const recommendedMin = Math.round(avgPrice * 0.95);
-  const recommendedMax = Math.round(avgPrice); 
-  
-  const fmt = (n: number) => n.toLocaleString("es-AR");
-
-  // Fallback for border color to avoid type errors if badgeBorder is missing
-  const borderColor = (theme as any).badgeBorder || theme.textMuted || '#ccc';
-
+  const target = roundPrice(avgPrice, currency);
+  const diff = Math.round(((currentPrice - target) / target) * 100);
+  if (diff < 1) return null;
   return (
-    <View style={[styles.container, { backgroundColor: theme.card, borderColor: borderColor }]}>
-      <View style={styles.header}>
-        <Ionicons name="trending-down" size={20} color={theme.accent} />
-        <Text style={[styles.title, { color: theme.text }]}>Sugerencia de Precio</Text>
-      </View>
-      
-      <Text style={[styles.message, { color: theme.text }]}>
-        Este auto está <Text style={{ fontWeight: 'bold', color: '#EF4444' }}>{Math.round(diff)}% arriba</Text> del promedio.
-      </Text>
-      
-      <Text style={[styles.subMessage, { color: theme.textMuted }]}>
-        Las publicaciones similares reciben más interés entre {currency} {fmt(recommendedMin)} – {fmt(recommendedMax)}.
-      </Text>
-      
-      <View style={styles.actions}>
-        <TouchableOpacity 
-          style={[styles.buttonPrimary, { backgroundColor: theme.accent }]}
-          onPress={() => onLowerPrice(recommendedMax)}
-        >
-            <Text style={styles.buttonTextPrimary}>Bajar precio a {currency} {fmt(recommendedMax)}</Text>
-        </TouchableOpacity>
-        
-        <TouchableOpacity 
-          style={[styles.buttonSecondary, { backgroundColor: theme.inputBackground }]}
-          onPress={onIgnore}
-        >
-            <Text style={[styles.buttonTextSecondary, { color: theme.textMuted }]}>Ignorar</Text>
-        </TouchableOpacity>
-      </View>
+    <View style={[cardElevation, { backgroundColor: theme.card, borderRadius: 24, padding: 18, gap: 10 }]}>
+      <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 20, lineHeight: 25, fontWeight: "800", letterSpacing: -0.6 }}>Tu precio está un {diff}% arriba</Text>
+      <Text style={{ color: theme.textMuted, fontSize: 15, lineHeight: 21 }}>Los autos como el tuyo llegan hasta {money(target, currency)}. Si lo bajás, les avisamos a quienes siguen el precio.</Text>
+      <Pressable onPress={() => onLowerPrice(target)} accessibilityRole="button" style={({ pressed }) => ({ minHeight: 50, alignItems: "center", justifyContent: "center", paddingHorizontal: 14, borderRadius: 16, backgroundColor: theme.buttonBackground, opacity: pressed ? 0.8 : 1 })}>
+        <Text style={{ color: theme.buttonText, fontSize: 16, fontWeight: "800" }}>Bajar a {money(target, currency)}</Text>
+      </Pressable>
+      <Pressable onPress={onIgnore} accessibilityRole="button" style={{ minHeight: 44, alignItems: "center", justifyContent: "center" }}>
+        <Text style={{ color: theme.accent, fontSize: 15, fontWeight: "700" }}>Dejarlo así</Text>
+      </Pressable>
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    padding: 16,
-    borderRadius: 12,
-    borderWidth: 1,
-    marginVertical: 12,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
-  },
-  title: {
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  message: {
-    fontSize: 14,
-    marginBottom: 4,
-  },
-  subMessage: {
-    fontSize: 12,
-    marginBottom: 16,
-    lineHeight: 18,
-  },
-  actions: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  buttonPrimary: {
-    flex: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  buttonTextPrimary: {
-    color: '#FFF',
-    fontWeight: '700',
-    fontSize: 12,
-  },
-  buttonSecondary: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  buttonTextSecondary: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-});

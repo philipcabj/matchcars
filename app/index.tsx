@@ -3,7 +3,8 @@ import { trackEvent } from "@/lib/analytics";
 import { Redirect, useRouter } from "expo-router";
 import Head from "expo-router/head";
 import React, { useEffect, useState } from "react";
-import { Image, Linking, Platform, Text, TouchableOpacity, View } from "react-native";
+import { Image, Linking, Platform, TouchableOpacity, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 
 const webLogo = require("@/assets/images/icon.png");
 

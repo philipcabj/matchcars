@@ -19,22 +19,25 @@ import {
   TransferMode,
   TransferRole,
 } from "@/config/transfer";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { Text } from "@/components/ui/Text";
+import { cardElevation } from "@/config/theme";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { db } from "@/lib/firebase";
+import { money } from "@/lib/money";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { addDoc, collection, doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import React, { useState } from "react";
-import { Linking, ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-
-const ORANGE = "#F97316";
+import { Linking, Pressable, ScrollView, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 export default function ComoTransferirScreen() {
   const { theme } = useTheme();
   const { user } = useAuth();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{
     price?: string;
     currency?: string;
@@ -50,8 +53,8 @@ export default function ComoTransferirScreen() {
   const [mode, setMode] = useState<TransferMode>("runa");
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
+  const [failed, setFailed] = useState(false);
 
-  const fmt = (n: number) => `${currency} ${n.toLocaleString("es-AR")}`;
   const fee = estimateTransferFee(price, mode);
   const runaFee = estimateTransferFee(price, "runa");
   const savings = estimateTransferFee(price, "registro") - runaFee;
@@ -62,6 +65,7 @@ export default function ComoTransferirScreen() {
   const shareInChat = async () => {
     if (!params.convId || !user?.uid || sending || sent) return;
     setSending(true);
+    setFailed(false);
     try {
       const guide: TransferGuideMessage = {
         sellerId: params.sellerId || (role === "vendedor" ? user.uid : ""),
@@ -87,148 +91,104 @@ export default function ComoTransferirScreen() {
         [`lastSeen.${user.uid}`]: createdAt,
       });
       setSent(true);
-    } catch {
-      // Sin alerta propia: el botón vuelve a quedar disponible para reintentar.
+    } catch (e) {
+      console.error("[guía transferencia]", e);
+      setFailed(true);
     } finally {
       setSending(false);
     }
   };
 
-  const tab = (m: TransferMode, label: string) => {
-    const on = mode === m;
-    return (
-      <TouchableOpacity
-        onPress={() => setMode(m)}
-        accessibilityRole="button"
-        accessibilityState={{ selected: on }}
-        style={{
-          flex: 1,
-          minHeight: 44,
-          borderRadius: 9,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: on ? theme.card : "transparent",
-          shadowColor: "#000",
-          shadowOpacity: on ? 0.1 : 0,
-          shadowRadius: 2,
-          shadowOffset: { width: 0, height: 1 },
-          elevation: on ? 1 : 0,
-        }}
-      >
-        <Text style={{ color: on ? theme.text : theme.secondaryText, fontWeight: on ? "700" : "600", fontSize: 14 }}>{label}</Text>
-      </TouchableOpacity>
-    );
-  };
+  const card = { ...cardElevation, backgroundColor: theme.card, borderRadius: 24, padding: 18 };
+  const cardTitle = (text: string) => <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 20, lineHeight: 25, fontWeight: "800", letterSpacing: -0.6 }}>{text}</Text>;
+  const muted = { color: theme.textMuted, fontSize: 15, lineHeight: 21 };
+
+  const button = (label: string, onPress: () => void, secondary?: boolean) => (
+    <Pressable onPress={onPress} disabled={secondary && sending} accessibilityRole="button" style={({ pressed }) => ({ minHeight: 54, alignItems: "center", justifyContent: "center", paddingHorizontal: 14, borderRadius: 16, backgroundColor: secondary ? theme.card : theme.buttonBackground, borderWidth: secondary ? 2 : 0, borderColor: theme.text, opacity: pressed || (secondary && sending) ? 0.7 : 1 })}>
+      <Text style={{ color: secondary ? theme.text : theme.buttonText, fontSize: 17, fontWeight: "800", letterSpacing: -0.3, textAlign: "center" }}>{label}</Text>
+    </Pressable>
+  );
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <Header title="Cómo transferir el auto" showBack />
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 40 }}>
-        {price > 0 && (
-          <View>
-            <Text style={{ color: theme.secondaryText, fontSize: 13 }}>
-              {params.car ? `${params.car} · precio acordado` : "Precio acordado"}
-            </Text>
-            <Text style={{ color: theme.text, fontSize: 26, fontWeight: "800" }}>{fmt(price)}</Text>
-          </View>
-        )}
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions />
+      <ScrollView contentContainerStyle={{ width: "100%", maxWidth: 560, alignSelf: "center", paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 16) + 12, gap: 14 }}>
+        <View style={{ gap: 4 }}>
+          <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>Pasalo a <Text style={{ color: theme.accent }}>{role === "vendedor" ? "su nombre" : "tu nombre"}</Text></Text>
+          <Text style={{ color: theme.textMuted, fontSize: 16, lineHeight: 23 }}>{params.car ? `Cómo transferir el ${params.car}, paso a paso.` : "Cómo transferir el auto, paso a paso."}</Text>
+        </View>
 
-        <View style={{ flexDirection: "row", gap: 4, backgroundColor: theme.inputBackground, borderRadius: 12, padding: 4 }}>
-          {tab("runa", "Online (RUNA)")}
-          {tab("registro", "En el Registro")}
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 4, padding: 4, borderRadius: 18, backgroundColor: theme.inputBackground }}>
+          {([["runa", "Online (RUNA)"], ["registro", "En el Registro"]] as const).map(([m, label]) => {
+            const on = mode === m;
+            return (
+              <Pressable key={m} onPress={() => setMode(m)} accessibilityRole="tab" accessibilityState={{ selected: on }} style={{ flex: 1, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: on ? theme.ink : "transparent" }}>
+                <Text style={{ color: on ? "#FFFFFF" : theme.textMuted, fontSize: 15, fontWeight: "800" }}>{label}</Text>
+              </Pressable>
+            );
+          })}
         </View>
 
         {mode === "runa" && !runaAvailable() && (
-          <View style={{ backgroundColor: "#F59E0B15", borderRadius: 12, padding: 12, borderWidth: 1, borderColor: "#F59E0B44" }}>
-            <Text style={{ color: "#B45309", fontSize: 13, fontWeight: "600" }}>RUNA funciona desde el 4 de enero de 2027.</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 16, padding: 14, backgroundColor: theme.accentSoft }}>
+            <Ionicons name="time-outline" size={22} color={theme.accentSoftText} />
+            <Text style={{ flex: 1, color: theme.accentSoftText, fontSize: 15, lineHeight: 21, fontWeight: "600" }}>RUNA funciona desde el 4 de enero de 2027.</Text>
           </View>
         )}
 
-        <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 16, gap: 6 }}>
-          <Text style={{ color: theme.secondaryText, fontSize: 13 }}>Arancel de transferencia estimado</Text>
-          <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
-            <Text style={{ color: theme.text, fontSize: 28, fontWeight: "800" }}>{price > 0 ? fmt(fee) : mode === "runa" ? "0,8%" : "1%"}</Text>
-            <Text style={{ color: theme.secondaryText, fontSize: 13 }}>
-              {price > 0 ? (mode === "runa" ? "0,8% · " : "1% · ") : "del valor · "}lo suele pagar el comprador
+        <View style={[card, { gap: 4 }]}>
+          {cardTitle("Cuánto cuesta")}
+          <Text style={{ marginTop: 4, color: theme.title, fontSize: 32, lineHeight: 38, fontWeight: "800", letterSpacing: -1.1 }}>{price > 0 ? money(fee, currency) : mode === "runa" ? "0,8%" : "1%"}</Text>
+          <Text style={muted}>
+            {price > 0 ? `Es el ${mode === "runa" ? "0,8%" : "1%"} de ${money(price, currency)}, el precio ${params.convId ? "acordado" : "publicado"}. Lo suele pagar el comprador.` : "Del valor del auto. Lo suele pagar el comprador."}
+          </Text>
+          {price > 0 && savings > 0 && (
+            <Text style={mode === "runa" ? { color: theme.goodText, fontSize: 15, lineHeight: 21, fontWeight: "700" } : muted}>
+              {mode === "runa" ? `Ahorrás ${money(savings, currency)} contra ir al Registro.` : `Por RUNA serían ${money(runaFee, currency)} y sin turnos.`}
             </Text>
-          </View>
-          {price > 0 && mode === "runa" && savings > 0 && (
-            <Text style={{ color: "#15803D", fontSize: 13, fontWeight: "700" }}>{fmt(savings)} menos que en el Registro</Text>
           )}
-          {price > 0 && mode === "registro" && (
-            <Text style={{ color: theme.secondaryText, fontSize: 13 }}>Por RUNA serían {fmt(runaFee)} y sin turnos.</Text>
-          )}
+          <Text style={{ marginTop: 6, color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>Es un estimado. El Registro puede usar la tabla de valuación si es mayor, hay un mínimo y pueden sumarse sellos provinciales.</Text>
         </View>
 
-        <Text style={{ color: theme.text, fontSize: 15, fontWeight: "700", marginTop: 4 }}>Antes de arrancar</Text>
-        {TRANSFER_PREP[mode].map((p) => (
-          <View key={p.title} style={{ backgroundColor: theme.card, borderRadius: 12, padding: 12, flexDirection: "row", gap: 10 }}>
-            <View style={{ width: 22, height: 22, borderRadius: 6, borderWidth: 2, borderColor: ORANGE, marginTop: 1 }} />
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ color: theme.text, fontSize: 14, fontWeight: "600" }}>{p.title}</Text>
-              <Text style={{ color: theme.secondaryText, fontSize: 13, lineHeight: 18 }}>{p.sub}</Text>
+        <View style={[card, { gap: 16 }]}>
+          {cardTitle("Tené a mano")}
+          {TRANSFER_PREP[mode].map((p) => (
+            <View key={p.title} style={{ gap: 2 }}>
+              <Text style={{ color: theme.text, fontSize: 16, lineHeight: 21, fontWeight: "700" }}>{p.title}</Text>
+              <Text style={muted}>{p.sub}</Text>
             </View>
-          </View>
-        ))}
+          ))}
+        </View>
 
-        <Text style={{ color: theme.text, fontSize: 15, fontWeight: "700", marginTop: 4 }}>Paso a paso</Text>
-        {TRANSFER_STEPS[mode].map((s, i) => {
-          const mine = stepIsMine(s.role, role);
-          return (
-            <View
-              key={`${mode}-${i}`}
-              style={{
-                backgroundColor: theme.card,
-                borderRadius: 12,
-                padding: 12,
-                flexDirection: "row",
-                gap: 12,
-                borderWidth: mine ? 1.5 : 1,
-                borderColor: mine ? ORANGE : theme.inputBackground,
-              }}
-            >
-              <View style={{ width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: mine ? ORANGE : theme.inputBackground }}>
-                <Text style={{ color: mine ? "#FFFFFF" : theme.text, fontWeight: "800", fontSize: 13 }}>{i + 1}</Text>
-              </View>
-              <View style={{ flex: 1, gap: 4 }}>
-                <View style={{ alignSelf: "flex-start", borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2, backgroundColor: mine ? "#FFEDD5" : "#DBEAFE" }}>
-                  <Text style={{ color: mine ? "#9A3412" : "#1E40AF", fontSize: 12, fontWeight: "700" }}>{stepWho(s.role, role)}</Text>
+        <View style={[card, { gap: 18 }]}>
+          {cardTitle("Paso a paso")}
+          {TRANSFER_STEPS[mode].map((s, i) => {
+            const mine = stepIsMine(s.role, role);
+            return (
+              <View key={`${mode}-${i}`} accessible style={{ flexDirection: "row", gap: 12 }}>
+                <View style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: mine ? theme.buttonBackground : theme.badgeBorder }}>
+                  <Text style={{ color: mine ? theme.buttonText : theme.text, fontSize: 15, fontWeight: "800" }}>{i + 1}</Text>
                 </View>
-                <Text style={{ color: theme.text, fontSize: 14, lineHeight: 20 }}>{s.text}</Text>
+                <View style={{ flex: 1, gap: 1, paddingTop: 4 }}>
+                  <Text style={{ color: mine ? theme.accent : theme.textMuted, fontSize: 15, fontWeight: "800" }}>{stepWho(s.role, role)}</Text>
+                  <Text style={{ color: theme.text, fontSize: 16, lineHeight: 23 }}>{s.text}</Text>
+                </View>
               </View>
-            </View>
-          );
-        })}
+            );
+          })}
+        </View>
 
-        <View style={{ backgroundColor: "#FFFBEB", borderColor: "#FCD34D", borderWidth: 1, borderRadius: 14, padding: 14, flexDirection: "row", gap: 10 }}>
-          <Ionicons name="shield-checkmark-outline" size={22} color="#B45309" />
-          <Text style={{ flex: 1, color: "#78350F", fontSize: 13, lineHeight: 19 }}>
+        <View style={{ flexDirection: "row", gap: 12, borderRadius: 24, padding: 18, backgroundColor: theme.accentSoft }}>
+          <Ionicons name="shield-checkmark" size={24} color={theme.accentSoftText} />
+          <Text style={{ flex: 1, color: theme.accentSoftText, fontSize: 15, lineHeight: 22, fontWeight: "600" }}>
             La plata del auto la arreglan entre ustedes. Acordá cómo se paga antes de firmar el 08 y no entregues el auto sin el pago acreditado.
           </Text>
         </View>
 
-        <TouchableOpacity
-          onPress={() => Linking.openURL(mode === "runa" ? RUNA_CIUDADANO_URL : REGISTRO_TRAMITE_URL)}
-          style={{ minHeight: 48, borderRadius: 12, backgroundColor: ORANGE, alignItems: "center", justifyContent: "center", marginTop: 4 }}
-        >
-          <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 15 }}>{mode === "runa" ? "Abrir RUNA" : "Cómo es el trámite en el Registro"}</Text>
-        </TouchableOpacity>
-
-        {!!params.convId && (
-          <TouchableOpacity
-            onPress={sent ? () => router.back() : shareInChat}
-            disabled={sending}
-            style={{ minHeight: 48, borderRadius: 12, backgroundColor: theme.card, borderWidth: 1, borderColor: theme.likeBox, alignItems: "center", justifyContent: "center", opacity: sending ? 0.6 : 1 }}
-          >
-            <Text style={{ color: theme.text, fontWeight: "600", fontSize: 14 }}>
-              {sending ? "Enviando…" : sent ? "Guía enviada · volver al chat" : `Mandarle la guía al ${other}`}
-            </Text>
-          </TouchableOpacity>
-        )}
-
-        <Text style={{ color: theme.textLight, fontSize: 12, lineHeight: 17, marginTop: 2 }}>
-          Estimado sobre el precio acordado. El Registro puede usar la tabla de valuación si es mayor, hay un mínimo y pueden sumarse sellos provinciales.
-        </Text>
+        {button(mode === "runa" ? "Abrir RUNA" : "Ver el trámite oficial", () => { Linking.openURL(mode === "runa" ? RUNA_CIUDADANO_URL : REGISTRO_TRAMITE_URL).catch(() => {}); })}
+        {!!params.convId && button(sending ? "Enviando…" : sent ? "Guía enviada. Volver al chat" : `Mandarle la guía al ${other}`, sent ? () => router.back() : shareInChat, true)}
+        {failed && <Text accessibilityLiveRegion="polite" style={{ color: theme.error, fontSize: 15, fontWeight: "600", textAlign: "center" }}>No se pudo mandar. Revisá tu conexión y probá de nuevo.</Text>}
       </ScrollView>
     </SafeAreaView>
   );

@@ -10,7 +10,7 @@ export function getAuthErrorMessage(code: string): string {
     case "auth/wrong-password":
       return "La contraseña es incorrecta.";
     case "auth/email-already-in-use":
-      return "Ya existe una cuenta registrada con este email.";
+      return "Ya hay una cuenta con este mail. Probá entrar.";
     case "auth/weak-password":
       return "La contraseña es muy débil. Debe tener al menos 6 caracteres.";
     case "auth/missing-email":

@@ -1,7 +1,8 @@
 import { useTheme } from "@/contexts/ThemeContext";
 import { Ionicons } from "@expo/vector-icons";
 import React from "react";
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { Modal, StyleSheet, TouchableOpacity, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 
 interface AlertOption {
   text: string;
@@ -132,10 +133,14 @@ const styles = StyleSheet.create({
   button: {
     width: "100%",
     paddingVertical: 12,
+    paddingHorizontal: 10,
+    minHeight: 44,
     borderRadius: 999,
     alignItems: "center",
+    justifyContent: "center",
   },
   buttonText: {
+    textAlign: "center",
     fontSize: 16,
     fontWeight: "700",
   },

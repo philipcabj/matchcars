@@ -6,12 +6,13 @@ import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
-import { Linking, Modal, Platform, Text, TouchableOpacity, TouchableWithoutFeedback, View } from "react-native";
+import { Linking, Modal, Pressable, TouchableOpacity, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Text } from "@/components/ui/Text";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { db } from "@/lib/firebase";
-
-const iconImage = require('@/assets/images/icon.png');
+import { cardElevation } from "@/config/theme";
 
 export interface HeaderProps {
   title?: string;
@@ -21,12 +22,14 @@ export interface HeaderProps {
   hideRightOptions?: boolean;
   showHome?: boolean;
   rightContent?: React.ReactNode;
+  transparent?: boolean; // cuando el fondo lo pone la pantalla
 }
 
-export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, customTitle, hideRightOptions, showHome, rightContent }) => {
+export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, customTitle, hideRightOptions, showHome, rightContent, transparent }) => {
   const { theme } = useTheme();
   const { user, profile, logout } = useAuth();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { totalUnreadCount } = useNotifications();
 
   const [menuVisible, setMenuVisible] = useState(false);
@@ -104,6 +107,30 @@ export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, cu
       ? `${profile?.firstName ?? ""} ${profile?.lastName ?? ""}`.trim()
       : user?.email ?? "";
 
+  const plan: string = profile?.plan ?? "free";
+  const isPaid = plan !== "free";
+  const planName = plan.includes("pro_dealer") ? "Dealer" : plan.includes("pro_plus") ? "PRO Plus" : isPaid ? "PRO" : "Gratis";
+
+  const go = (href: string) => { setMenuVisible(false); router.push(href as any); };
+  const askLogout = () => {
+    setMenuVisible(false);
+    // iOS no abre un aviso mientras se cierra el menú.
+    setTimeout(() => showAlert("¿Cerrar sesión?", "Vas a tener que volver a entrar para ver tus mensajes y tus autos.", "info", true, () => logout().catch(() => {}), "Cerrar sesión", "Cancelar"), 450);
+  };
+  const menuRow = (icon: keyof typeof Ionicons.glyphMap, label: string, onPress: () => void, opts: { note?: string; icon?: keyof typeof Ionicons.glyphMap; badge?: number; danger?: boolean } = {}) => (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={[label, opts.note, opts.badge ? `${opts.badge} pendientes` : ""].filter(Boolean).join(", ")} style={({ pressed }) => ({ minHeight: 50, flexDirection: "row", alignItems: "center", gap: 14, opacity: pressed ? 0.6 : 1 })}>
+      <Ionicons name={icon} size={22} color={opts.danger ? theme.error : theme.text} />
+      <Text numberOfLines={1} style={{ flex: 1, color: opts.danger ? theme.error : theme.text, fontSize: 16, fontWeight: "600" }}>{label}</Text>
+      {!!opts.note && <Text style={{ color: theme.textMuted, fontSize: 14, fontWeight: "600" }}>{opts.note}</Text>}
+      {!!opts.icon && <Ionicons name={opts.icon} size={16} color={theme.textMuted} />}
+      {!!opts.badge && (
+        <View style={{ minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, alignItems: "center", justifyContent: "center", backgroundColor: "#DC2626" }}>
+          <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "800" }}>{opts.badge > 99 ? "99+" : opts.badge}</Text>
+        </View>
+      )}
+    </Pressable>
+  );
+
   return (
     <View
       style={{
@@ -112,16 +139,14 @@ export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, cu
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        backgroundColor: theme.headerBackground,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.badgeBorder,
+        backgroundColor: transparent ? "transparent" : theme.headerBackground,
       }}
     >
       {/* IZQUIERDA: Marca + saludo o Botón Volver + Título */}
       <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 12 }}>
         {showBack ? (
           <>
-            <TouchableOpacity onPress={handleBack} style={{ padding: 4 }}>
+            <TouchableOpacity onPress={handleBack} hitSlop={8} accessibilityRole="button" accessibilityLabel="Volver" style={{ padding: 4 }}>
               <Ionicons name="chevron-back" size={28} color={theme.text} />
             </TouchableOpacity>
             {showHome && (
@@ -133,62 +158,25 @@ export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, cu
               customTitle
             ) : (
               title && (
-                <Text style={{ color: theme.text, fontSize: 20, fontWeight: "700", flex: 1 }} numberOfLines={1}>
+                <Text style={{ color: theme.text, fontSize: 21, fontWeight: "800", letterSpacing: -0.4, flex: 1 }} numberOfLines={1}>
                   {title}
                 </Text>
               )
             )}
           </>
         ) : (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <TouchableOpacity 
-              onPress={() => router.push("/(tabs)")}
-              activeOpacity={0.7}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
-            >
-              <Image 
-                source={iconImage} 
-                style={{ width: 32, height: 32, borderRadius: 8 }} 
-                contentFit="contain"
-                transition={200}
-              />
-              <View>
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Text
-                    style={{
-                      color: theme.accent,
-                      fontSize: 13,
-                      fontWeight: "600",
-                      letterSpacing: 1,
-                    }}
-                  >
-                    MATCH
-                  </Text>
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontSize: 22,
-                      fontWeight: "800",
-                    }}
-                  >
-                    CARS
-                  </Text>
-                </View>
-
-                {user && (
-                  <Text
-                    style={{
-                      color: theme.textLight,
-                      fontSize: 11,
-                      marginTop: -2,
-                    }}
-                  >
-                    Hola, {fullName.split(' ')[0] || "usuario"}
-                  </Text>
-                )}
-              </View>
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity
+            onPress={() => router.push("/(tabs)")}
+            activeOpacity={0.7}
+            accessibilityRole="link"
+            accessibilityLabel="MatchCars, ir al inicio"
+            style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}
+          >
+            <Image source={require("@/assets/images/matchcars_auto.png")} style={{ width: 50, height: 18 }} contentFit="contain" />
+            <Text style={{ color: theme.text, fontSize: 27, fontWeight: "800", letterSpacing: -0.8 }}>
+              MatchCars<Text style={{ color: theme.accent }}>.</Text>
+            </Text>
+          </TouchableOpacity>
         )}
       </View>
 
@@ -197,13 +185,14 @@ export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, cu
         <View style={{ flexDirection: "row", alignItems: "center" }}>{rightContent}</View>
       ) : !hideRightOptions && (
         <>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           {/* Campanita */}
           <TouchableOpacity
             activeOpacity={0.7}
             onPress={() => { if (!user) { router.push("/login"); } else { router.push("/(screens)/notifications"); } }}
             accessibilityLabel={totalUnreadCount > 0 ? `${totalUnreadCount} notificaciones sin leer` : "Notificaciones"}
             accessibilityRole="button"
+            style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: theme.card, alignItems: "center", justifyContent: "center" }}
           >
             <View>
               <Ionicons name="notifications-outline" size={24} color={theme.text} />
@@ -237,20 +226,20 @@ export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, cu
             style={{ position: "relative" }}
           >
             <View style={{
-              width: 38,
-              height: 38,
-              borderRadius: 19,
+              width: 44,
+              height: 44,
+              borderRadius: 22,
               backgroundColor: avatarColor,
               alignItems: "center",
               justifyContent: "center",
               overflow: "hidden",
               borderWidth: profile?.plan && profile.plan !== "free" ? 2 : 0,
-              borderColor: profile?.plan?.includes("pro_dealer") ? "#9013FE" : profile?.plan?.includes("pro_plus") ? "#50E3C2" : theme.accent,
+              borderColor: theme.accent,
             }}>
               {profile?.photoURL ? (
                 <Image
                   source={{ uri: profile.photoURL }}
-                  style={{ width: 38, height: 38 }}
+                  style={{ width: 44, height: 44 }}
                   contentFit="cover"
                   cachePolicy="memory-disk"
                   transition={200}
@@ -268,12 +257,12 @@ export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, cu
                 position: "absolute",
                 bottom: -4,
                 right: -4,
-                backgroundColor: profile.plan.includes("pro_dealer") ? "#9013FE" : profile.plan.includes("pro_plus") ? "#50E3C2" : theme.accent,
+                backgroundColor: theme.accent,
                 borderRadius: 4,
                 paddingHorizontal: 3,
                 paddingVertical: 1,
               }}>
-                <Text style={{ color: "#fff", fontSize: 7, fontWeight: "800", letterSpacing: 0.3 }}>
+                <Text style={{ color: "#fff", fontSize: 9, fontWeight: "800", letterSpacing: 0.3 }}>
                   {profile.plan.includes("pro_dealer") ? "DLR" : profile.plan.includes("pro_plus") ? "PRO+" : "PRO"}
                 </Text>
               </View>
@@ -281,150 +270,24 @@ export const Header: React.FC<HeaderProps> = ({ title, showBack, onBackPress, cu
           </TouchableOpacity>
         </View>
 
-        {/* Dropdown menú de perfil */}
-        <Modal
-          visible={menuVisible}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setMenuVisible(false)}
-        >
-          <TouchableWithoutFeedback onPress={() => setMenuVisible(false)}>
-            <View style={{ flex: 1 }}>
-              <TouchableWithoutFeedback>
-                <View style={{
-                  position: "absolute",
-                  top: Platform.OS === "ios" ? 90 : 70,
-                  right: 16,
-                  backgroundColor: theme.card,
-                  borderRadius: 14,
-                  paddingVertical: 6,
-                  width: 230,
-                  shadowColor: "#000",
-                  shadowOffset: { width: 0, height: 4 },
-                  shadowOpacity: 0.18,
-                  shadowRadius: 12,
-                  elevation: 8,
-                  borderWidth: 1,
-                  borderColor: theme.badgeBorder,
-                }}>
-                  {/* Cabecera del menú */}
-                  <View style={{ paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.badgeBorder }}>
-                    <Text style={{ color: theme.text, fontWeight: "700", fontSize: 15 }} numberOfLines={1}>
-                      {fullName || "Mi cuenta"}
-                    </Text>
-                    {profile?.plan && (
-                      <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 1 }}>
-                        Plan {profile.plan === "free" ? "Gratuito" : profile.plan.includes("pro_dealer") ? "Dealer" : profile.plan.includes("pro_plus") ? "PRO Plus" : "PRO"}
-                      </Text>
-                    )}
-                  </View>
-
-                  {/* Ver perfil */}
-                  <TouchableOpacity
-                    onPress={() => { setMenuVisible(false); router.push("/profile"); }}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons name="person-outline" size={20} color={theme.text} />
-                    <Text style={{ color: theme.text, fontSize: 14 }} numberOfLines={1}>Ver perfil</Text>
-                  </TouchableOpacity>
-
-                  {/* Configuración */}
-                  <TouchableOpacity
-                    onPress={() => { setMenuVisible(false); router.push("/(screens)/edit-profile"); }}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons name="settings-outline" size={20} color={theme.text} />
-                    <Text style={{ color: theme.text, fontSize: 14 }} numberOfLines={1}>Configuración</Text>
-                  </TouchableOpacity>
-
-                  {/* Agencias */}
-                  <TouchableOpacity
-                    onPress={() => { setMenuVisible(false); router.push("/(screens)/agencias" as any); }}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons name="business-outline" size={20} color={theme.text} />
-                    <Text style={{ color: theme.text, fontSize: 14 }} numberOfLines={1}>Agencias</Text>
-                  </TouchableOpacity>
-
-                  {/* Planes / Suscripción */}
-                  <TouchableOpacity
-                    onPress={() => { setMenuVisible(false); router.push("/(screens)/subscribe"); }}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons name="star-outline" size={20} color={theme.accent} />
-                    <Text style={{ color: theme.text, fontSize: 14, flex: 1 }} numberOfLines={1}>Planes y suscripción</Text>
-                    {profile?.plan && profile.plan !== "free" && (
-                      <View style={{ backgroundColor: theme.accent, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 }}>
-                        <Text style={{ color: "#fff", fontSize: 10, fontWeight: "800" }}>ACTIVO</Text>
-                      </View>
-                    )}
-                  </TouchableOpacity>
-
-                  {/* Portal de Agencias — cualquier plan pago, mismo criterio que el
-                      chip de "Configuración y Accesos" en profile.tsx */}
-                  {!!profile?.plan && profile.plan !== "free" && (
-                    <TouchableOpacity
-                      onPress={() => {
-                        setMenuVisible(false);
-                        Linking.openURL("https://portal.matchcars.app").catch(() => {});
-                      }}
-                      style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}
-                      activeOpacity={0.7}
-                    >
-                      <Ionicons name="grid-outline" size={20} color={theme.text} />
-                      <Text style={{ color: theme.text, fontSize: 14, flex: 1 }} numberOfLines={1}>Portal de Agencias</Text>
-                      <Ionicons name="open-outline" size={14} color={theme.textMuted} />
-                    </TouchableOpacity>
-                  )}
-
-                  {/* Panel Admin (solo admins/moderadores) */}
-                  {isAdmin && (
-                    <TouchableOpacity
-                      onPress={() => { setMenuVisible(false); router.push("/(admin)/dashboard"); }}
-                      style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}
-                      activeOpacity={0.7}
-                    >
-                      <Ionicons name="shield-checkmark-outline" size={20} color="#10B981" />
-                      <Text style={{ color: theme.text, fontSize: 14, flex: 1 }} numberOfLines={1}>Panel de Admin</Text>
-                      {pendingVehiclesCount > 0 && (
-                        <View style={{ backgroundColor: "#FF3B30", borderRadius: 10, minWidth: 20, height: 20, alignItems: "center", justifyContent: "center", paddingHorizontal: 5 }}>
-                          <Text style={{ color: "#fff", fontSize: 11, fontWeight: "800" }}>{pendingVehiclesCount > 99 ? "99+" : pendingVehiclesCount}</Text>
-                        </View>
-                      )}
-                    </TouchableOpacity>
-                  )}
-
-                  {/* Separador */}
-                  <View style={{ height: 1, backgroundColor: theme.badgeBorder, marginHorizontal: 12 }} />
-
-                  {/* Cerrar sesión */}
-                  <TouchableOpacity
-                    onPress={() => {
-                      setMenuVisible(false);
-                      showAlert(
-                        "Cerrar sesión",
-                        "¿Seguro que querés salir?",
-                        "info",
-                        true,
-                        () => logout().catch(() => {}),
-                        "Salir",
-                        "Cancelar"
-                      );
-                    }}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}
-                    activeOpacity={0.7}
-                  >
-                    <Ionicons name="log-out-outline" size={20} color="#FF3B30" />
-                    <Text style={{ color: "#FF3B30", fontSize: 14, fontWeight: "600" }} numberOfLines={1}>Cerrar sesión</Text>
-                  </TouchableOpacity>
-                </View>
-              </TouchableWithoutFeedback>
-            </View>
-          </TouchableWithoutFeedback>
+        {/* Menú de la cuenta */}
+        <Modal visible={menuVisible} transparent animationType="fade" onRequestClose={() => setMenuVisible(false)}>
+          <Pressable onPress={() => setMenuVisible(false)} accessibilityRole="button" accessibilityLabel="Cerrar el menú" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(17,24,39,0.35)" }} />
+          <View style={{ ...cardElevation, position: "absolute", top: insets.top + 64, right: 16, width: 290, maxWidth: "90%", borderRadius: 24, paddingHorizontal: 18, paddingVertical: 8, backgroundColor: theme.card, borderWidth: 1, borderColor: theme.badgeBorder }}>
+            <Pressable onPress={() => go("/profile")} accessibilityRole="button" accessibilityLabel="Ver mi perfil" style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 64, borderBottomWidth: 1, borderBottomColor: theme.border, opacity: pressed ? 0.6 : 1 })}>
+              <View style={{ flex: 1 }}>
+                <Text numberOfLines={1} style={{ color: theme.title, fontSize: 18, fontWeight: "800", letterSpacing: -0.4 }}>{fullName || "Mi cuenta"}</Text>
+                <Text style={{ color: theme.textMuted, fontSize: 14 }}>Ver mi perfil</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+            </Pressable>
+            {menuRow("create-outline", "Editar mis datos", () => go("/(screens)/edit-profile"))}
+            {menuRow("star-outline", "Planes", () => go("/(screens)/subscribe"), { note: planName })}
+            {menuRow("business-outline", "Agencias", () => go("/(screens)/agencias"))}
+            {isPaid && menuRow("grid-outline", "Portal de Agencias", () => { setMenuVisible(false); Linking.openURL("https://portal.matchcars.app").catch(() => {}); }, { icon: "open-outline" })}
+            {isAdmin && menuRow("construct-outline", "Administración", () => go("/(admin)/dashboard"), { badge: pendingVehiclesCount })}
+            {menuRow("log-out-outline", "Cerrar sesión", askLogout, { danger: true })}
+          </View>
         </Modal>
         </>
       )}

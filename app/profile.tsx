@@ -3,34 +3,36 @@ import { CustomAlert } from "@/components/CustomAlert";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
 import { Header } from "@/components/Header";
 import { openOnboarding } from "@/components/Onboarding";
-import { PriceRecommendation } from "@/components/PriceRecommendation";
-import { WebContainer } from "@/components/WebContainer";
+import { Avatar } from "@/components/ui/Avatar";
+import { LoginPrompt } from "@/components/ui/EmptyState";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { SwitchTrack } from "@/components/ui/SwitchTrack";
+import { cardElevation } from "@/config/theme";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { db, storage } from "@/lib/firebase";
 import { logger } from "@/lib/logger";
-import { sendNotificationEmail } from "@/lib/mail";
+import { money } from "@/lib/money";
 import { sendPushNotification } from "@/lib/notifications";
-import { analyzeMarketPrice } from "@/lib/pricing";
-import { canAccessCRM, isDealerPlan } from "@/lib/planChecks";
+import { canAccessCRM, getMaxCars, isDealerPlan } from "@/lib/planChecks";
 import { fetchDealerReportData, generateCSV, generatePDF, shareFile } from "@/lib/reporting";
 import { submitSellerRating } from "@/lib/ratings";
-import { TrustLevel } from "@/types/commerce";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect, useRouter } from "expo-router";
 import { collection, doc, documentId, getDoc, getDocs, query, runTransaction, serverTimestamp, updateDoc, where } from "firebase/firestore";
-import { formatNumber } from "@/utils/format";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Image, Linking, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import React, { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
+import { Text } from "@/components/ui/Text";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 export default function ProfileScreen() {
   const { theme, themeName, setThemeName } = useTheme();
-  const { user, profile, deleteAccount } = useAuth();
+  const { user, profile, deleteAccount, logout } = useAuth();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [dealerStats, setDealerStats] = useState({ cars: 0, views: 0, likes: 0 });
   const [leadStats, setLeadStats] = useState({
     total: 0,
@@ -46,11 +48,6 @@ export default function ProfileScreen() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
   
-  // Price Suggestion State
-  const [topSuggestion, setTopSuggestion] = useState<any>(null);
-  const [, setSuggestionLoading] = useState(false);
-  const [hideDashboardSuggestion, setHideDashboardSuggestion] = useState(false);
-
   // Alert State
   const [alertConfig, setAlertConfig] = useState({ 
     visible: false,
@@ -103,86 +100,17 @@ export default function ProfileScreen() {
   };
 
   
-  // Navigation Refs
-  const scrollViewRef = useRef<ScrollView>(null);
-  const [transactionsY, setTransactionsY] = useState(0);
-
-  const scrollToTransactions = (tab: "purchases" | "sales") => {
-    setActiveTab(tab);
-    if (scrollViewRef.current && transactionsY > 0) {
-        // Scroll with offset to ensure header visibility
-        scrollViewRef.current.scrollTo({ y: transactionsY - 100, animated: true }); 
-    } else {
-        logger.warn("Scroll failed: Ref null or Y invalid", transactionsY);
-    }
-  };
-  
   // Rating State
   const [ratingModalVisible, setRatingModalVisible] = useState(false);
   const [selectedPurchase, setSelectedPurchase] = useState<any>(null);
   const [rating, setRating] = useState(0);
   const [review, setReview] = useState("");
   const [submittingRating, setSubmittingRating] = useState(false);
+  const [ratingFailed, setRatingFailed] = useState(false);
 
-  const findTopSuggestion = useCallback(
-    async (vehicles: any[]) => {
-      if (hideDashboardSuggestion) return;
-      setSuggestionLoading(true);
-      let maxDiff = 0;
-      let bestCandidate: any = null;
-      let bestAnalysis: any = null;
-
-      const candidates = vehicles
-        .filter((v) => v.status !== "sold" && v.status !== "deleted")
-        .slice(0, 10);
-
-      for (const v of candidates) {
-        if (!v.brand || !v.model || !v.year || !v.price) continue;
-
-        try {
-          const analysis = await analyzeMarketPrice(
-            v.brand,
-            v.model,
-            Number(v.year),
-            v.currency || "ARS"
-          );
-          if (analysis.avg > 0 && v.price > analysis.avg) {
-            const diff = ((v.price - analysis.avg) / analysis.avg) * 100;
-            if (diff > 5 && diff > maxDiff) {
-              maxDiff = diff;
-              bestCandidate = v;
-              bestAnalysis = analysis;
-            }
-          }
-        } catch {}
-      }
-
-      if (bestCandidate && bestAnalysis) {
-        setTopSuggestion({ vehicle: bestCandidate, analysis: bestAnalysis });
-      }
-      setSuggestionLoading(false);
-    },
-    [hideDashboardSuggestion]
-  );
-
-  const handleDashboardPriceUpdate = async (targetPrice: number) => {
-      if (!topSuggestion) return;
-      try {
-          const ref = doc(db, "vehicles", topSuggestion.vehicle.id);
-          await updateDoc(ref, {
-              price: targetPrice,
-              updatedAt: serverTimestamp()
-          });
-          showAlert("Precio actualizado", "El precio se ha actualizado correctamente.", "success");
-          setTopSuggestion(null); // Remove suggestion after action
-      } catch (e) {
-          logger.log(e);
-          showAlert("Error", "No se pudo actualizar el precio.", "error");
-      }
-  };
-
+  const userPlan = profile?.plan;
   useEffect(() => {
-    if (user && profile?.plan && profile.plan.includes("pro_dealer")) {
+    if (user && userPlan && isDealerPlan(userPlan)) {
       const fetchStats = async () => {
         try {
           const vehiclesQuery = query(
@@ -201,13 +129,11 @@ export default function ProfileScreen() {
 
           let totalViews = 0;
           let totalLikes = 0;
-          const vehicles: any[] = [];
           const vehicleDocs: any[] = vehiclesSnap?.docs ?? [];
           for (const d of vehicleDocs) {
             const data = d.data();
-            vehicles.push({ id: d.id, ...data });
             totalViews += data.views || 0;
-            totalLikes += data.likesCount || 0;
+            totalLikes += data.likedBy?.length || 0;
           }
           setDealerStats({
             cars: vehicleDocs.length,
@@ -231,15 +157,13 @@ export default function ProfileScreen() {
             else if (data.status === "lost") stats.perdido += 1;
           }
           setLeadStats(stats);
-
-          findTopSuggestion(vehicles);
         } catch (e) {
           logger.log("Error fetching dealer stats", e);
         }
       };
       fetchStats();
     }
-  }, [user, profile, findTopSuggestion]);
+  }, [user, userPlan]);
 
   const fetchTransactions = useCallback(async () => {
     setLoadingTransactions(true);
@@ -442,12 +366,6 @@ export default function ProfileScreen() {
     }
   }, [user]);
 
-  useEffect(() => {
-    if (user) {
-      fetchTransactions();
-    }
-  }, [user, fetchTransactions]);
-
   useFocusEffect(
     useCallback(() => {
       if (user) fetchTransactions();
@@ -477,12 +395,6 @@ export default function ProfileScreen() {
       showAlert("¡Gracias!", "Venta confirmada. Ahora podés calificar al vendedor.", "success");
       if (purchase.sellerId) {
         const carModel = `${purchase.vehicleSnapshot?.brand ?? ""} ${purchase.vehicleSnapshot?.model ?? ""}`.trim();
-        sendNotificationEmail("vehicle_sold", {
-          recipientUid: purchase.sellerId,
-          senderName: "MatchCars",
-          subject: `¡Venta confirmada! ${carModel}`,
-          carModel,
-        }).catch(() => {});
         try {
           const sellerSnap = await getDoc(doc(db, "users", purchase.sellerId));
           const sellerPushToken = sellerSnap.data()?.pushToken;
@@ -500,7 +412,8 @@ export default function ProfileScreen() {
 
   const openRatingModal = (purchase: any) => {
     setSelectedPurchase(purchase);
-    setRating(5);
+    setRating(0);
+    setRatingFailed(false);
     setReview("");
     setRatingModalVisible(true);
   };
@@ -508,6 +421,7 @@ export default function ProfileScreen() {
   const submitRating = async () => {
     if (!selectedPurchase || !user) return;
     setSubmittingRating(true);
+    setRatingFailed(false);
     try {
         // Escribe en sales/{vehicleId} (canónico, así el chat lo ve igual),
         // en `reviews`, y recalcula sellerRating/sellerReviewCount — ver
@@ -520,7 +434,7 @@ export default function ProfileScreen() {
           reviewerId: user.uid,
           reviewerName: (profile as any)?.displayName || (profile as any)?.firstName
             ? `${(profile as any)?.firstName ?? ""} ${(profile as any)?.lastName ?? ""}`.trim()
-            : user.displayName || user.email || "Anónimo",
+            : user.displayName || "Anónimo",
           reviewerPhotoUrl: (profile as any)?.photoURL || user.photoURL || null,
           vehicleBrand: selectedPurchase.vehicleBrand || null,
           vehicleModel: selectedPurchase.vehicleModel || null,
@@ -536,10 +450,11 @@ export default function ProfileScreen() {
             : p
         ));
         setRatingModalVisible(false);
-        showAlert("Gracias", "Tu calificación ha sido enviada.", "success");
+        // iOS no abre un aviso mientras se está cerrando otro panel.
+        setTimeout(() => showAlert("¡Gracias!", "Ya enviamos tu calificación.", "success"), 450);
     } catch (e) {
         logger.log("Error submitting rating", e);
-        showAlert("Error", "No se pudo enviar la calificación.", "error");
+        setRatingFailed(true);
     } finally {
         setSubmittingRating(false);
     }
@@ -678,15 +593,11 @@ export default function ProfileScreen() {
     }
   };
 
-  const getTrustBadge = (level?: TrustLevel) => {
-    switch (level) {
-      case "verified": return { label: "Verificado", color: "#3B82F6", icon: "checkmark-circle" };
-      case "active": return { label: "Frecuente", color: "#10B981", icon: "shield-checkmark" };
-      default: return { label: "Nuevo", color: "#9CA3AF", icon: "leaf" };
-    }
-  };
-
-  const trustBadge = getTrustBadge(profile?.trustLevel);
+  const trustBadge = ({
+    verified: { label: "Cuenta verificada", icon: "checkmark-circle" },
+    active: { label: "Usuario frecuente", icon: "ribbon-outline" },
+    new: { label: "Cuenta nueva", icon: "leaf-outline" },
+  } as const)[profile?.trustLevel ?? "new"] ?? { label: "Cuenta nueva", icon: "leaf-outline" as const };
 
   const planLabels: Record<string, string> = {
     free: "Plan Gratuito",
@@ -697,6 +608,7 @@ export default function ProfileScreen() {
     pro_dealer_monthly: "PRO Dealer Mensual",
     pro_dealer_annual: "PRO Dealer Anual",
     pro_dealer: "PRO Dealer",
+    pro_internal: "Acceso interno",
   };
 
   const planName = profile?.plan ? planLabels[profile.plan] || "Plan Gratuito" : "Plan Gratuito";
@@ -714,784 +626,288 @@ export default function ProfileScreen() {
       ? user.email.slice(0, 2).toUpperCase()
       : "MC");
 
-  const avatarColor = profile?.avatarColor || theme.accent;
-
   const createdAtDate = profile?.createdAt && (profile as any).createdAt?.toDate
     ? (profile as any).createdAt.toDate()
     : null;
   const createdAtLabel = createdAtDate
-    ? createdAtDate.toLocaleDateString("es-AR", { day: "2-digit", month: "short", year: "numeric" })
-    : "—";
+    ? createdAtDate.toLocaleDateString("es-AR", { month: "long", year: "numeric" })
+    : "";
+
+  const isStaff = profile?.role === "admin" || profile?.role === "moderator";
+
+  const toggleRecentlyViewed = async () => {
+    if (!user) return;
+    try {
+      await updateDoc(doc(db, "users", user.uid), { hideHomeRecentlyViewed: !profile?.hideHomeRecentlyViewed });
+    } catch (e) {
+      console.error("Error updating hideHomeRecentlyViewed", e);
+      showAlert("No se pudo cambiar", "Revisá la conexión y probá de nuevo.", "error");
+    }
+  };
+
+  const confirmDeleteAccount = () =>
+    showAlert(
+      "Eliminar cuenta",
+      "Esto borra tu cuenta y todas tus publicaciones, y no se puede deshacer. ¿Querés seguir?",
+      "warning",
+      async () => {
+        try {
+          await deleteAccount();
+          router.replace("/login");
+        } catch {
+          showAlert("Error", "No se pudo eliminar la cuenta. Probá de nuevo.", "error");
+        }
+      },
+      true,
+      undefined,
+      "Eliminar"
+    );
+
 
   if (!user) {
     return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-        <WebContainer>
-          <Header />
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
-            <Text style={{ color: theme.text, fontSize: 16, textAlign: "center" }}>
-              Para ver tu perfil, iniciá sesión o registrate.
-            </Text>
-            <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
-              <TouchableOpacity onPress={() => router.push("/login")} style={{ backgroundColor: theme.buttonBackground, borderRadius: 999, paddingVertical: 10, paddingHorizontal: 16 }}>
-                <Text style={{ color: theme.buttonText, fontWeight: "700" }}>Iniciar sesión</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => router.push("/register")} style={{ backgroundColor: theme.accent, borderRadius: 999, paddingVertical: 10, paddingHorizontal: 16 }}>
-                <Text style={{ color: theme.buttonText, fontWeight: "700" }}>Registrarme</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </WebContainer>
+      <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+        <GlowBackground />
+        <Header showBack transparent hideRightOptions />
+        <LoginPrompt icon="person-outline" title="Tu cuenta" text="Iniciá sesión para ver tu perfil, tus compras y tus ventas." />
       </SafeAreaView>
     );
   }
 
+  const plan = profile?.plan || "free";
+  const dealer = isDealerPlan(plan);
+  const verified = profile?.kycStatus === "verified";
+  const maxCars = getMaxCars(plan);
+  const transactions = activeTab === "purchases" ? purchases : sales;
+  const card = [cardElevation, { backgroundColor: theme.card, borderRadius: 24, padding: 18 }];
+  const cardTitle = (text: string) => <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 20, lineHeight: 25, fontWeight: "800", letterSpacing: -0.6 }}>{text}</Text>;
+
+  const badge = (icon: keyof typeof Ionicons.glyphMap, label: string, good?: boolean) => (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 99, backgroundColor: good ? theme.goodBackground : theme.badgeBackground }}>
+      <Ionicons name={icon} size={15} color={good ? theme.goodText : theme.text} />
+      <Text style={{ color: good ? theme.goodText : theme.text, fontSize: 13, fontWeight: "700" }}>{label}</Text>
+    </View>
+  );
+
+  const row = (icon: keyof typeof Ionicons.glyphMap, label: string, onPress: () => void, opts: { hint?: string; last?: boolean; checked?: boolean; external?: boolean; danger?: boolean } = {}) => {
+    const isSwitch = opts.checked !== undefined;
+    return (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole={isSwitch ? "switch" : "button"}
+        accessibilityLabel={opts.hint ? `${label}. ${opts.hint}` : label}
+        accessibilityState={isSwitch ? { checked: opts.checked } : undefined}
+        style={({ pressed }) => ({ minHeight: 58, paddingVertical: 9, flexDirection: "row", alignItems: "center", gap: 14, borderBottomWidth: opts.last ? 0 : 1, borderBottomColor: theme.border, opacity: pressed ? 0.6 : 1 })}
+      >
+        <Ionicons name={icon} size={23} color={opts.danger ? theme.error : theme.text} />
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: opts.danger ? theme.error : theme.text, fontSize: 16, fontWeight: "600" }}>{label}</Text>
+          {!!opts.hint && <Text style={{ color: theme.textMuted, fontSize: 13, lineHeight: 18 }}>{opts.hint}</Text>}
+        </View>
+        {isSwitch ? (
+          <SwitchTrack on={!!opts.checked} />
+        ) : (
+          <Ionicons name={opts.external ? "open-outline" : "chevron-forward"} size={18} color={theme.textMuted} />
+        )}
+      </Pressable>
+    );
+  };
+
+  const button = (label: string, onPress: () => void, opts: { secondary?: boolean; busy?: boolean; disabled?: boolean } = {}) => (
+    <Pressable
+      onPress={onPress}
+      disabled={opts.busy || opts.disabled}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!(opts.busy || opts.disabled), busy: !!opts.busy }}
+      style={({ pressed }) => ({ flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, borderRadius: 16, backgroundColor: opts.secondary ? theme.card : theme.buttonBackground, borderWidth: opts.secondary ? 2 : 0, borderColor: theme.text, opacity: opts.busy || opts.disabled ? 0.5 : pressed ? 0.8 : 1 })}
+    >
+      {opts.busy ? <ActivityIndicator size="small" color={opts.secondary ? theme.text : theme.buttonText} /> : <Text style={{ color: opts.secondary ? theme.text : theme.buttonText, fontSize: 16, fontWeight: "800" }}>{label}</Text>}
+    </Pressable>
+  );
+
+  const stat = (label: string, value: number, onPress: () => void) => (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${value} ${label}`} style={({ pressed }) => ({ flex: 1, minHeight: 72, alignItems: "center", justifyContent: "center", borderRadius: 16, backgroundColor: theme.inputBackground, opacity: pressed ? 0.6 : 1 })}>
+      <Text style={{ color: theme.title, fontSize: 24, fontWeight: "800", letterSpacing: -0.8 }}>{value.toLocaleString("es-AR")}</Text>
+      <Text style={{ color: theme.textMuted, fontSize: 13, fontWeight: "600" }}>{label}</Text>
+    </Pressable>
+  );
+
+  const transaction = (t: any, last: boolean) => {
+    const buying = activeTab === "purchases";
+    const car = [t.vehicleSnapshot?.brand, t.vehicleSnapshot?.model, t.vehicleSnapshot?.year].filter(Boolean).join(" ") || "Auto";
+    const score = t.ratingByBuyer?.score ?? t.rating;
+    const comment = t.ratingByBuyer?.comment ?? t.review;
+    return (
+      <View key={t.id} style={{ paddingVertical: 14, gap: 10, borderBottomWidth: last ? 0 : 1, borderBottomColor: theme.border }}>
+        <Pressable onPress={() => router.push(`/car/${t.vehicleId}`)} accessibilityRole="button" accessibilityLabel={`Ver ${car}`} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 10, opacity: pressed ? 0.6 : 1 })}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ color: theme.text, fontSize: 16, fontWeight: "800" }}>{car}</Text>
+            <Text style={{ color: theme.textMuted, fontSize: 14 }}>{buying ? `Se lo compraste a ${t.sellerName || "un vendedor"}` : t.buyerName ? `Se lo vendiste a ${t.buyerName}` : "Vendido fuera de MatchCars"}</Text>
+            <Text style={{ color: theme.price, fontSize: 16, fontWeight: "800" }}>{money(t.finalPrice, t.currency)}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+        </Pressable>
+        {score ? (
+          <View style={{ gap: 4 }}>
+            <View accessible accessibilityLabel={`${score} de 5 estrellas`} style={{ flexDirection: "row", gap: 2 }}>
+              {[1, 2, 3, 4, 5].map((n) => <Ionicons key={n} name={n <= score ? "star" : "star-outline"} size={17} color={theme.accentBright} />)}
+            </View>
+            {!!comment && <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>“{comment}”</Text>}
+          </View>
+        ) : buying ? (
+          <View style={{ flexDirection: "row" }}>
+            {t.confirmedByBuyer === null
+              ? button("Ya recibí el auto", () => handleConfirmReceipt(t), { busy: confirmingReceiptId === t.id })
+              : button("Calificar al vendedor", () => openRatingModal(t), { secondary: true })}
+          </View>
+        ) : t.confirmedByBuyer === null ? (
+          <Text style={{ color: theme.textMuted, fontSize: 14 }}>Falta que el comprador confirme que lo recibió.</Text>
+        ) : null}
+      </View>
+    );
+  };
+
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <WebContainer>
-        <Header />
-        <ScrollView ref={scrollViewRef} contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
-          {Platform.OS === 'web' && !profile?.plan?.includes('pro_dealer') && (
-            <View style={{ marginBottom: 16 }}>
-              <DownloadAppBanner message="Descargá la App para la mejor experiencia" />
-            </View>
-          )}
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-            <TouchableOpacity onPress={() => router.back()} style={{ borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-              <Text style={{ color: theme.text, fontSize: 12 }}>← Volver</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => router.push("/(tabs)")} style={{ borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-              <Ionicons name="home" size={16} color={theme.text} />
-            </TouchableOpacity>
-          </View>
-        <View style={{ alignItems: "center", marginTop: 8 }}>
-          <TouchableOpacity onPress={handleUpdateAvatar} activeOpacity={0.8} style={{ position: "relative" }}>
-            {profile?.photoURL ? (
-              <Image
-                source={{ uri: profile.photoURL }}
-                style={{
-                  width: 80,
-                  height: 80,
-                  borderRadius: 40,
-                  backgroundColor: avatarColor,
-                }}
-              />
-            ) : (
-              <View
-                style={{
-                  width: 80,
-                  height: 80,
-                  borderRadius: 40,
-                  backgroundColor: avatarColor,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 24 }}>{initials}</Text>
-              </View>
-            )}
-            
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions />
+      <ScrollView contentContainerStyle={{ width: "100%", maxWidth: 560, alignSelf: "center", padding: 16, paddingTop: 0, paddingBottom: Math.max(insets.bottom, 16) + 16, gap: 14 }}>
+        <View style={{ alignItems: "center", gap: 10, paddingBottom: 4 }}>
+          <Pressable onPress={handleUpdateAvatar} disabled={uploadingImage} accessibilityRole="button" accessibilityLabel="Cambiar tu foto de perfil">
+            <Avatar person={{ name: fullName, initials, photoUrl: profile?.photoURL || null }} size={96} />
             {uploadingImage && (
-              <View style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.4)", borderRadius: 40, alignItems: "center", justifyContent: "center" }}>
-                <ActivityIndicator color="#FFF" />
+              <View style={{ ...StyleSheet.absoluteFillObject, borderRadius: 48, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(17,24,39,0.55)" }}>
+                <ActivityIndicator color="#FFFFFF" />
               </View>
             )}
-
-            <View style={{ position: "absolute", bottom: 0, right: 0, backgroundColor: theme.card, borderRadius: 12, padding: 4, borderWidth: 1, borderColor: theme.inputBackground }}>
-              <Ionicons name="camera" size={12} color={theme.text} />
+            <View style={{ position: "absolute", right: -2, bottom: -2, width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", backgroundColor: theme.ink, borderWidth: 3, borderColor: theme.background }}>
+              <Ionicons name="camera" size={16} color="#FFFFFF" />
             </View>
-          </TouchableOpacity>
-
-          <Text style={{ color: theme.text, fontSize: 20, fontWeight: "800", marginTop: 8 }}>
-            {fullName || profile?.email || user.email || "Usuario"}
-          </Text>
-          
-          {trustBadge && (
-            <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: theme.card, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, marginTop: 6, borderWidth: 1, borderColor: trustBadge.color }}>
-              <Ionicons name={trustBadge.icon as any} size={14} color={trustBadge.color} style={{ marginRight: 4 }} />
-              <Text style={{ color: trustBadge.color, fontSize: 12, fontWeight: "700" }}>{trustBadge.label}</Text>
-            </View>
-          )}
-
-          {profile?.kycStatus === "verified" && (
-            <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: "#10B98122", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, marginTop: 6, borderWidth: 1, borderColor: "#10B981" }}>
-              <Ionicons name="shield-checkmark" size={14} color="#10B981" style={{ marginRight: 4 }} />
-              <Text style={{ color: "#10B981", fontSize: 12, fontWeight: "700" }}>Identidad verificada</Text>
-            </View>
-          )}
-
-          <Text style={{ color: theme.textLight, marginTop: 2, fontSize: 12 }}>{profile?.email ?? user.email ?? ""}</Text>
-          {profile?.role && (
-            <Text style={{ color: theme.subtext, marginTop: 2, fontSize: 12 }}>Rol: {profile.role}</Text>
-          )}
-
-          <TouchableOpacity 
-            onPress={() => router.push("/edit-profile" as any)}
-            style={{ 
-              marginTop: 12, 
-              backgroundColor: theme.card, 
-              paddingVertical: 8, 
-              paddingHorizontal: 20, 
-              borderRadius: 999, 
-              borderWidth: 1, 
-              borderColor: theme.inputBackground,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 8
-            }}
-          >
-             <Ionicons name="create-outline" size={16} color={theme.text} />
-             <Text style={{ color: theme.text, fontWeight: "600", fontSize: 14 }}>
-               {profile?.plan && profile.plan.includes('pro_dealer') ? "Configurar Agencia" : "Editar Perfil"}
-             </Text>
-          </TouchableOpacity>
-
-          {profile?.plan && profile.plan.includes('pro_dealer') && (
-             <TouchableOpacity 
-                onPress={() => router.push(`/(screens)/user-profile/${user.uid}` as any)}
-                style={{ marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-             >
-                <Text style={{ color: theme.accent, fontSize: 14, fontWeight: '600' }}>Ver cómo me ven</Text>
-                <Ionicons name="eye-outline" size={16} color={theme.accent} />
-             </TouchableOpacity>
-          )}
-        </View>
-
-        <View style={{ marginTop: 16, gap: 12 }}>
-          {profile?.plan && profile.plan.includes('pro_dealer') && (
-            <View style={{ backgroundColor: theme.card, borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: '#9013FE' }}>
-              <View style={{ backgroundColor: '#9013FE', padding: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                 <Ionicons name="bar-chart" size={20} color="#FFF" />
-                 <Text style={{ color: "#FFF", fontWeight: "800", fontSize: 14, textTransform: 'uppercase' }}>Dealer Dashboard</Text>
-              </View>
-              <View style={{ padding: 16, flexDirection: 'row', justifyContent: 'space-between' }}>
-                <TouchableOpacity onPress={() => router.push("/(tabs)/mycars")} style={{ alignItems: 'center', flex: 1 }}>
-                  <Text style={{ color: theme.text, fontSize: 24, fontWeight: '800' }}>{dealerStats.cars}</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>Autos</Text>
-                </TouchableOpacity>
-                <View style={{ width: 1, backgroundColor: theme.border }} />
-                <TouchableOpacity onPress={() => router.push("/(tabs)/mycars")} style={{ alignItems: 'center', flex: 1 }}>
-                  <Text style={{ color: theme.text, fontSize: 24, fontWeight: '800' }}>{dealerStats.views}</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>Vistas</Text>
-                </TouchableOpacity>
-                <View style={{ width: 1, backgroundColor: theme.border }} />
-                <TouchableOpacity onPress={() => router.push("/(tabs)/interesados")} style={{ alignItems: 'center', flex: 1 }}>
-                  <Text style={{ color: theme.text, fontSize: 24, fontWeight: '800' }}>{dealerStats.likes}</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>Likes</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={{ height: 1, backgroundColor: theme.border, marginTop: 4 }} />
-
-              <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6 }}>
-                <Text style={{ color: theme.textMuted, fontSize: 11, marginBottom: 6, fontWeight: "600" }}>
-                  Leads / CRM
-                </Text>
-                <View
-                  style={{
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    justifyContent: "space-between",
-                  }}
-                >
-                  {[
-                    { label: "Total", value: leadStats.total },
-                    { label: "Nuevos", value: leadStats.nuevo },
-                    { label: "En negociación", value: leadStats.negociacion },
-                    { label: "Vendidos", value: leadStats.vendido },
-                    { label: "Perdidos", value: leadStats.perdido },
-                  ].map((s) => (
-                    <View
-                      key={s.label}
-                      style={{
-                        width: "48%",
-                        paddingVertical: 6,
-                        paddingHorizontal: 10,
-                        borderRadius: 10,
-                        backgroundColor: theme.inputBackground,
-                        marginBottom: 8,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: theme.textMuted,
-                          fontSize: 11,
-                          marginBottom: 2,
-                        }}
-                      >
-                        {s.label}
-                      </Text>
-                      <Text
-                        style={{
-                          color: theme.text,
-                          fontSize: 15,
-                          fontWeight: "700",
-                        }}
-                      >
-                        {s.value}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-
-              {topSuggestion && !hideDashboardSuggestion && (
-                  <View style={{ paddingHorizontal: 16, paddingBottom: 16 }}>
-                    <Text style={{ fontSize: 12, color: theme.textMuted, marginBottom: 4 }}>
-                        Sugerencia para: <Text style={{ fontWeight: '700' }}>{topSuggestion.vehicle.brand} {topSuggestion.vehicle.model}</Text>
-                    </Text>
-                    <PriceRecommendation
-                        currentPrice={Number(topSuggestion.vehicle.price)}
-                        avgPrice={topSuggestion.analysis.avg}
-                        currency={topSuggestion.vehicle.currency || "ARS"}
-                        onLowerPrice={handleDashboardPriceUpdate}
-                        onIgnore={() => {
-                            setHideDashboardSuggestion(true);
-                            setTopSuggestion(null);
-                        }}
-                    />
-                  </View>
-              )}
-              
-              <View style={{ height: 1, backgroundColor: theme.border }} />
-
-              <View style={{ padding: 16, flexDirection: 'row', justifyContent: 'space-around' }}>
-                <TouchableOpacity onPress={() => scrollToTransactions("sales")} style={{ alignItems: 'center', flex: 1 }}>
-                  <Text style={{ color: theme.text, fontSize: 24, fontWeight: '800' }}>{sales.length}</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>Ventas</Text>
-                </TouchableOpacity>
-                <View style={{ width: 1, backgroundColor: theme.border }} />
-                <TouchableOpacity onPress={() => scrollToTransactions("purchases")} style={{ alignItems: 'center', flex: 1 }}>
-                  <Text style={{ color: theme.text, fontSize: 24, fontWeight: '800' }}>{purchases.length}</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>Compras</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={{ height: 1, backgroundColor: theme.border }} />
-              
-              <View style={{ padding: 16 }}>
-                 <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 8, fontWeight: '600' }}>REPORTES DE RENDIMIENTO</Text>
-                 <View style={{ flexDirection: 'row', gap: 12 }}>
-                   <TouchableOpacity 
-                      onPress={() => handleDownloadReport('pdf')}
-                      disabled={reportLoading}
-                      style={{ flex: 1, backgroundColor: theme.inputBackground, paddingVertical: 10, borderRadius: 8, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
-                   >
-                      {reportLoading ? <ActivityIndicator color={theme.text} size="small" /> : <Ionicons name="document-text-outline" size={16} color={theme.text} />}
-                      <Text style={{ color: theme.text, fontWeight: '600', fontSize: 12 }}>PDF</Text>
-                   </TouchableOpacity>
-
-                   <TouchableOpacity 
-                      onPress={() => handleDownloadReport('csv')}
-                      disabled={reportLoading}
-                      style={{ flex: 1, backgroundColor: theme.inputBackground, paddingVertical: 10, borderRadius: 8, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
-                   >
-                      {reportLoading ? <ActivityIndicator color={theme.text} size="small" /> : <Ionicons name="download-outline" size={16} color={theme.text} />}
-                      <Text style={{ color: theme.text, fontWeight: '600', fontSize: 12 }}>CSV</Text>
-                   </TouchableOpacity>
-                 </View>
-              </View>
-
-              <View style={{ height: 1, backgroundColor: theme.likeBoxBackground }} />
-
-              <View style={{ padding: 12, flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <TouchableOpacity onPress={() => router.push("/(tabs)/mycars")} style={{ flex: 1, alignItems: "center" }}>
-                  <Text style={{ color: '#9013FE', fontWeight: '700', fontSize: 12 }}>GESTIONAR INVENTARIO</Text>
-                </TouchableOpacity>
-                <View style={{ width: 1, backgroundColor: theme.likeBoxBackground }} />
-                <TouchableOpacity onPress={() => router.push("/(screens)/leads" as any)} style={{ flex: 1, alignItems: "center" }}>
-                  <Text style={{ color: '#9013FE', fontWeight: '700', fontSize: 12 }}>VER LEADS / CRM</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
-          {/* CRM personal — Pro Plus lo tiene sin ser agencia (sin el resto
-              del Dealer Dashboard: sin inventario/reportes, eso sigue siendo
-              exclusivo Dealer). El bloque de arriba ya cubre a los dealers. */}
-          {profile?.plan && canAccessCRM(profile.plan) && !isDealerPlan(profile.plan) && (
-            <TouchableOpacity
-              onPress={() => router.push("/(screens)/leads" as any)}
-              style={{
-                marginTop: 12,
-                backgroundColor: theme.card,
-                borderRadius: 12,
-                padding: 14,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 10,
-                borderWidth: 1,
-                borderColor: theme.border,
-              }}
-            >
-              <Ionicons name="chatbubbles-outline" size={20} color={theme.accent} />
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Mis consultas (CRM)</Text>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }}>Organizá y seguí las consultas de tus autos.</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
-            </TouchableOpacity>
-          )}
-
-          {(profile?.role === 'admin' || profile?.role === 'moderator') && (
-            <View style={{ gap: 12, marginTop: 12 }}>
-              <TouchableOpacity 
-                onPress={() => router.push("/(admin)/dashboard")}
-                style={{ backgroundColor: "#10B981", padding: 12, borderRadius: 12, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }}
-              >
-                <Ionicons name="shield-checkmark" size={20} color="#FFF" />
-                <Text style={{ color: "#FFF", fontWeight: "800", fontSize: 14 }}>PANEL DE ADMIN (UNIFICADO)</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          <View style={{ backgroundColor: theme.card, borderRadius: 12, padding: 12 }}>
-            <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Suscripción</Text>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: isPro ? theme.accent : theme.textMuted, fontSize: 16, fontWeight: "800" }}>
-                  {planName}
-                </Text>
-                <Text style={{ color: theme.textLight, fontSize: 12 }}>
-                  {isPro ? "Beneficios activos" : "Límite: 1 auto"}
-                </Text>
-              </View>
-              <TouchableOpacity 
-                onPress={() => router.push("/(screens)/subscribe")}
-                style={{ 
-                  backgroundColor: isPro ? theme.card : theme.accent,
-                  borderWidth: isPro ? 1 : 0,
-                  borderColor: theme.accent,
-                  paddingHorizontal: 12, 
-                  paddingVertical: 6, 
-                  borderRadius: 8 
-                }}
-              >
-                <Text style={{ color: isPro ? theme.accent : "#FFF", fontSize: 12, fontWeight: "700" }}>
-                  {isPro ? "Gestionar Plan" : "Mejorar Plan"}
-                </Text>
-              </TouchableOpacity>
-            </View>
+          </Pressable>
+          <View style={{ alignItems: "center", gap: 2 }}>
+            <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 30, lineHeight: 35, fontWeight: "800", letterSpacing: -1, textAlign: "center" }}>{fullName || "Tu cuenta"}</Text>
+            <Text style={{ color: theme.textMuted, fontSize: 14 }}>{user.email ?? ""}</Text>
+            {!!createdAtLabel && <Text style={{ color: theme.textMuted, fontSize: 14 }}>En MatchCars desde {createdAtLabel}</Text>}
           </View>
-
-          <View style={{ backgroundColor: theme.card, borderRadius: 12, padding: 12 }}>
-            <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Información</Text>
-            <View style={{ marginTop: 4, gap: 2 }}>
-              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Nombre: {fullName || "—"}</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Correo: {profile?.email ?? user.email ?? "—"}</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Registrado: {createdAtLabel}</Text>
-            </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
+            {verified && badge("shield-checkmark", "Identidad verificada", true)}
+            {badge(trustBadge.icon, trustBadge.label)}
           </View>
-
-          {/* Mis Compras / Ventas */}
-          <View 
-            onLayout={(event) => {
-                const layout = event.nativeEvent.layout;
-                setTransactionsY(layout.y);
-            }}
-            style={{ backgroundColor: theme.card, borderRadius: 12, padding: 12 }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 12, gap: 12 }}>
-                <TouchableOpacity 
-                    onPress={() => setActiveTab("purchases")}
-                    style={{ 
-                        borderBottomWidth: activeTab === "purchases" ? 2 : 0, 
-                        borderBottomColor: theme.accent,
-                        paddingBottom: 4
-                    }}
-                >
-                    <Text style={{ 
-                        color: activeTab === "purchases" ? theme.text : theme.textMuted, 
-                        fontWeight: "700", 
-                        fontSize: 14 
-                    }}>
-                        Mis Compras
-                    </Text>
-                </TouchableOpacity>
-                <TouchableOpacity 
-                    onPress={() => setActiveTab("sales")}
-                    style={{ 
-                        borderBottomWidth: activeTab === "sales" ? 2 : 0, 
-                        borderBottomColor: theme.accent,
-                        paddingBottom: 4
-                    }}
-                >
-                    <Text style={{ 
-                        color: activeTab === "sales" ? theme.text : theme.textMuted, 
-                        fontWeight: "700", 
-                        fontSize: 14 
-                    }}>
-                        Mis Ventas
-                    </Text>
-                </TouchableOpacity>
-            </View>
-
-            {loadingTransactions ? (
-              <ActivityIndicator color={theme.accent} />
-            ) : activeTab === "purchases" ? (
-                // --- PURCHASES LIST ---
-                purchases.length === 0 ? (
-                    <Text style={{ color: theme.textMuted, fontSize: 12, fontStyle: 'italic' }}>
-                        Aún no registraste compras en la plataforma.
-                    </Text>
-                ) : (
-                purchases.map((purchase) => (
-                    <TouchableOpacity 
-                        key={purchase.id} 
-                        style={{ marginBottom: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: theme.border }}
-                        onPress={() => router.push(`/car/${purchase.vehicleId}`)}
-                    >
-                        <Text style={{ color: theme.text, fontWeight: "600" }}>
-                            {purchase.vehicleSnapshot?.brand} {purchase.vehicleSnapshot?.model} {purchase.vehicleSnapshot?.year}
-                        </Text>
-                        <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                            Vendedor: {purchase.sellerName || "Vendedor"}
-                        </Text>
-                        <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                            Precio: {purchase.currency} {formatNumber(purchase.finalPrice)}
-                        </Text>
-                        
-                        {(purchase.ratingByBuyer?.score ?? purchase.rating) ? (
-                            <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
-                                <Text style={{ color: "#F59E0B", fontSize: 12 }}>{'★'.repeat(purchase.ratingByBuyer?.score ?? purchase.rating)}</Text>
-                                <Text style={{ color: theme.textMuted, fontSize: 12, marginLeft: 4 }}>Calificado</Text>
-                            </View>
-                        ) : purchase.confirmedByBuyer === null ? (
-                            <TouchableOpacity
-                                onPress={() => handleConfirmReceipt(purchase)}
-                                disabled={confirmingReceiptId === purchase.id}
-                                style={{ marginTop: 8, backgroundColor: theme.accent, padding: 8, borderRadius: 8, alignItems: "center", opacity: confirmingReceiptId === purchase.id ? 0.6 : 1 }}
-                            >
-                                {confirmingReceiptId === purchase.id ? (
-                                    <ActivityIndicator color="#FFF" size="small" />
-                                ) : (
-                                    <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "700" }}>Confirmar recepción</Text>
-                                )}
-                            </TouchableOpacity>
-                        ) : (
-                            <TouchableOpacity
-                                onPress={() => openRatingModal(purchase)}
-                                style={{ marginTop: 8, backgroundColor: theme.accent, padding: 8, borderRadius: 8, alignItems: "center" }}
-                            >
-                                <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "700" }}>Calificar Vendedor</Text>
-                            </TouchableOpacity>
-                        )}
-                    </TouchableOpacity>
-                ))
-                )
-            ) : (
-                // --- SALES LIST ---
-                sales.length === 0 ? (
-                    <Text style={{ color: theme.textMuted, fontSize: 12, fontStyle: 'italic' }}>
-                        Aún no registraste ventas en la plataforma.
-                    </Text>
-                ) : (
-                    sales.map((sale) => (
-                        <TouchableOpacity 
-                            key={sale.id} 
-                            style={{ marginBottom: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: theme.border }}
-                            onPress={() => router.push(`/car/${sale.vehicleId}`)}
-                        >
-                            <Text style={{ color: theme.text, fontWeight: "600" }}>
-                                {sale.vehicleSnapshot?.brand} {sale.vehicleSnapshot?.model} {sale.vehicleSnapshot?.year}
-                            </Text>
-                            <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                                Comprador: {sale.buyerName || "Externo / No registrado"}
-                            </Text>
-                            <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                                Precio Final: {sale.currency} {formatNumber(sale.finalPrice)}
-                            </Text>
-                            {sale.confirmedByBuyer === null && (
-                                <Text style={{ color: "#F59E0B", fontSize: 12, marginTop: 4, fontWeight: "600" }}>
-                                    Pendiente de confirmación del comprador
-                                </Text>
-                            )}
-                            {(sale.ratingByBuyer?.score ?? sale.rating) ? (
-                                <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
-                                    <Text style={{ color: "#F59E0B", fontSize: 12 }}>{'★'.repeat(sale.ratingByBuyer?.score ?? sale.rating)}</Text>
-                                    <Text style={{ color: theme.textMuted, fontSize: 12, marginLeft: 4 }}>
-                                      {"\""}
-                                      {sale.ratingByBuyer?.comment ?? sale.review ?? "Sin comentario"}
-                                      {"\""}
-                                    </Text>
-                                </View>
-                            ) : null}
-                        </TouchableOpacity>
-                    ))
-                )
-            )}
+          <View style={{ flexDirection: "row", gap: 10, alignSelf: "stretch" }}>
+            {button(dealer ? "Editar agencia" : "Editar perfil", () => router.push("/edit-profile" as any))}
+            {button("Cómo me ven", () => router.push(`/(screens)/user-profile/${user.uid}` as any), { secondary: true })}
           </View>
         </View>
 
-        <View style={{ marginTop: 12, gap: 12 }}>
-          <View style={{ backgroundColor: theme.card, borderRadius: 12, padding: 12 }}>
-            <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Configuración y Accesos</Text>
-            <View style={{ flexDirection: "row", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-              <TouchableOpacity
-                onPress={() => setThemeName(themeName === "light" ? "dark" : "light")}
-                style={{
-                  backgroundColor: theme.badgeBackground,
-                  borderRadius: 999,
-                  paddingVertical: 6,
-                  paddingHorizontal: 12,
-                }}
-              >
-                <Text style={{ color: theme.text, fontWeight: "600", fontSize: 12 }}>
-                  Tema: {themeName === "light" ? "Claro ☀️" : "Oscuro 🌙"}
-                </Text>
-              </TouchableOpacity>
-              
-              <TouchableOpacity
-                onPress={() => router.push("/(tabs)/mycars")}
-                style={{ backgroundColor: theme.buttonBackground, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12 }}
-              >
-                <Text style={{ color: theme.buttonText, fontWeight: "600", fontSize: 12 }}>Mis autos</Text>
-              </TouchableOpacity>
-              
-              <TouchableOpacity
-                onPress={() => router.push("/(tabs)/favorites")}
-                style={{ backgroundColor: theme.accent, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12 }}
-              >
-                <Text style={{ color: theme.buttonText, fontWeight: "600", fontSize: 12 }}>Favoritos</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => router.push("/(screens)/recently-viewed" as any)}
-                style={{ backgroundColor: theme.buttonBackground, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12 }}
-              >
-                <Text style={{ color: theme.buttonText, fontWeight: "600", fontSize: 12 }}>Historial</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={async () => {
-                  if (!user?.uid) return;
-                  const next = !profile?.hideHomeRecentlyViewed;
-                  try {
-                    await updateDoc(doc(db, "users", user.uid), {
-                      hideHomeRecentlyViewed: next,
-                    });
-                  } catch (e) {
-                    console.error("Error updating hideHomeRecentlyViewed", e);
-                  }
-                }}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  backgroundColor: profile?.hideHomeRecentlyViewed ? theme.card : theme.accent,
-                  borderRadius: 999,
-                  paddingVertical: 6,
-                  paddingHorizontal: 10,
-                }}
-              >
-                <View
-                  style={{
-                    width: 28,
-                    height: 16,
-                    borderRadius: 999,
-                    backgroundColor: profile?.hideHomeRecentlyViewed ? theme.inputBackground : "#22C55E",
-                    marginRight: 8,
-                    justifyContent: "center",
-                    paddingHorizontal: 2,
-                  }}
-                >
-                  <View
-                    style={{
-                      width: 12,
-                      height: 12,
-                      borderRadius: 999,
-                      backgroundColor: "#FFF",
-                      alignSelf: profile?.hideHomeRecentlyViewed ? "flex-start" : "flex-end",
-                    }}
-                  />
+        {dealer && (
+          <View style={[card, { gap: 12 }]}>
+            {cardTitle("Tu agencia")}
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              {stat("autos", dealerStats.cars, () => router.push("/(tabs)/mycars"))}
+              {stat("vistas", dealerStats.views, () => router.push("/(tabs)/mycars"))}
+              {stat("guardados", dealerStats.likes, () => router.push("/(tabs)/interesados"))}
+            </View>
+            <View style={{ gap: 6 }}>
+              {([["Consultas nuevas", leadStats.nuevo], ["En negociación", leadStats.negociacion], ["Vendidas", leadStats.vendido], ["Perdidas", leadStats.perdido]] as const).map(([label, value]) => (
+                <View key={label} accessible accessibilityLabel={`${label}: ${value}`} style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                  <Text style={{ color: theme.textMuted, fontSize: 15 }}>{label}</Text>
+                  <Text style={{ color: theme.text, fontSize: 15, fontWeight: "800" }}>{value}</Text>
                 </View>
-                <Text style={{ color: theme.buttonText, fontWeight: "600", fontSize: 12 }}>
-                  {profile?.hideHomeRecentlyViewed ? "Seguí viendo oculto" : "Seguí viendo activo"}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-onPress={() => router.push("/(screens)/alerts" as any)}
-                style={{ backgroundColor: theme.buttonBackground, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12 }}
-              >
-                <Text style={{ color: theme.buttonText, fontWeight: "600", fontSize: 12 }}>Alertas</Text>
-              </TouchableOpacity>
-
-              {profile?.kycStatus !== "verified" ? (
-                <TouchableOpacity
-                  onPress={() => router.push("/(screens)/verify-identity" as any)}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "#10B98122", borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12, borderWidth: 1, borderColor: "#10B981" }}
-                >
-                  <Ionicons name="shield-checkmark-outline" size={14} color="#10B981" />
-                  <Text style={{ color: "#10B981", fontWeight: "600", fontSize: 12 }}>Verificar identidad</Text>
-                </TouchableOpacity>
-              ) : (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "#10B98122", borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12, borderWidth: 1, borderColor: "#10B981" }}>
-                  <Ionicons name="shield-checkmark" size={14} color="#10B981" />
-                  <Text style={{ color: "#10B981", fontWeight: "600", fontSize: 12 }}>Identidad verificada</Text>
-                </View>
-              )}
-
-              {isPro && (
-                <TouchableOpacity
-                  onPress={() => Linking.openURL("https://portal.matchcars.app").catch(() => {})}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: theme.buttonBackground, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12 }}
-                >
-                  <Ionicons name="business-outline" size={14} color={theme.buttonText} />
-                  <Text style={{ color: theme.buttonText, fontWeight: "600", fontSize: 12 }}>Portal de Agencias</Text>
-                </TouchableOpacity>
-              )}
-
-              {(isPro || profile?.role === "admin") && (
-                Platform.OS === "web" ? (
-                  <TouchableOpacity
-                    onPress={() => router.push("/(screens)/bulk-import" as any)}
-                    style={{ backgroundColor: theme.accent, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12 }}
-                  >
-                    <Text style={{ color: theme.buttonText, fontWeight: "600", fontSize: 12 }}>Importar Stock</Text>
-                  </TouchableOpacity>
-                ) : (
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      backgroundColor: theme.buttonBackground,
-                      borderRadius: 999,
-                      paddingVertical: 6,
-                      paddingHorizontal: 12,
-                      opacity: 0.5,
-                    }}
-                  >
-                    <Text style={{ color: theme.buttonText, fontWeight: "600", fontSize: 12, marginRight: 8 }}>
-                      Importar Stock
-                    </Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 10 }}>Solo disponible en web</Text>
-                  </View>
-                )
-              )}
+              ))}
+            </View>
+            <View style={{ flexDirection: "row" }}>{button(`Ver las ${leadStats.total} consultas`, () => router.push("/(screens)/leads" as any))}</View>
+            <Text style={{ color: theme.textMuted, fontSize: 14, fontWeight: "600" }}>Descargar el reporte</Text>
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              {button("PDF", () => handleDownloadReport("pdf"), { secondary: true, busy: reportLoading })}
+              {button("Planilla", () => handleDownloadReport("csv"), { secondary: true, busy: reportLoading })}
             </View>
           </View>
+        )}
+
+        <View style={[card, { flexDirection: "row", alignItems: "center", gap: 12 }]}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ color: theme.textMuted, fontSize: 14, fontWeight: "600" }}>Tu plan</Text>
+            <Text style={{ color: theme.title, fontSize: 20, fontWeight: "800", letterSpacing: -0.6 }}>{planName}</Text>
+            <Text style={{ color: theme.textMuted, fontSize: 14 }}>{maxCars === 1 ? "Hasta 1 auto publicado" : `Hasta ${maxCars} autos publicados`}</Text>
+          </View>
+          <View style={{ width: 128, flexDirection: "row" }}>{button(isPro ? "Ver plan" : "Mejorar", () => router.push("/(screens)/subscribe"), { secondary: !!isPro })}</View>
         </View>
 
-        <View style={{ marginTop: 20, alignItems: "center" }}>
-          <TouchableOpacity
-            onPress={() => openOnboarding()}
-            style={{ flexDirection: "row", alignItems: "center", gap: 6, padding: 12 }}
-          >
-            <Ionicons name="help-circle-outline" size={16} color={theme.textMuted} />
-            <Text style={{ color: theme.textMuted, fontSize: 14 }}>Ver tutorial de nuevo</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => {
-              showAlert(
-                "Eliminar cuenta",
-                "Esto eliminará tu cuenta y todas tus publicaciones. ¿Deseás continuar?",
-                "warning",
-                async () => {
-                  try {
-                    await deleteAccount();
-                    router.replace("/login");
-                  } catch {
-                    showAlert("Error", "No se pudo eliminar la cuenta. Intentá nuevamente.", "error");
-                  }
-                },
-                true
+        <View style={[card, { gap: 4 }]}>
+          {cardTitle("Compras y ventas")}
+          <View accessibilityRole="tablist" style={{ flexDirection: "row", marginTop: 8, padding: 4, borderRadius: 18, backgroundColor: theme.inputBackground }}>
+            {([["purchases", "Compras", purchases.length], ["sales", "Ventas", sales.length]] as const).map(([value, label, count]) => {
+              const active = activeTab === value;
+              return (
+                <Pressable key={value} onPress={() => setActiveTab(value)} accessibilityRole="tab" accessibilityState={{ selected: active }} style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: active ? theme.ink : "transparent" }}>
+                  <Text style={{ color: active ? "#FFFFFF" : theme.textMuted, fontSize: 15, fontWeight: "700" }}>{label}{count > 0 ? ` (${count})` : ""}</Text>
+                </Pressable>
               );
-            }}
-            style={{ padding: 12 }}
-          >
-            <Text style={{ color: theme.error || "#EF4444", fontSize: 14 }}>Eliminar cuenta</Text>
-          </TouchableOpacity>
-
-          {Platform.OS === 'web' && (
-            <View style={{ marginTop: 20 }}>
-              <DownloadAppBanner message="Descargá nuestra App para la mejor experiencia" />
-            </View>
-          )}
+            })}
+          </View>
+          {transactions.length > 0
+            ? transactions.map((t, i) => transaction(t, i === transactions.length - 1))
+            : loadingTransactions
+              ? <ActivityIndicator color={theme.accent} style={{ paddingVertical: 20 }} />
+              : <Text style={{ color: theme.textMuted, fontSize: 15, lineHeight: 21, paddingVertical: 14 }}>{activeTab === "purchases" ? "Cuando compres un auto por MatchCars, lo vas a ver acá." : "Cuando vendas un auto por MatchCars, lo vas a ver acá."}</Text>}
         </View>
+
+        <View style={[card, { paddingVertical: 4 }]}>
+          {!verified && row("shield-checkmark-outline", "Verificar mi identidad", () => router.push("/(screens)/verify-identity" as any), { hint: "Muy pronto." })}
+          {canAccessCRM(plan) && !dealer && row("chatbubbles-outline", "Mis consultas", () => router.push("/(screens)/leads" as any), { hint: "Organizá y seguí las consultas de tus autos." })}
+          {isPro && row("business-outline", "Portal de Agencias", () => Linking.openURL("https://portal.matchcars.app").catch(() => {}), { external: true })}
+          {Platform.OS === "web" && (isPro || profile?.role === "admin") && row("cloud-upload-outline", "Importar stock", () => router.push("/(screens)/bulk-import" as any))}
+          {row("notifications-outline", "Alertas de búsqueda", () => router.push("/(screens)/alerts" as any))}
+          {row("time-outline", "Autos que viste", () => router.push("/(screens)/recently-viewed" as any), { last: !isStaff })}
+          {isStaff && row("construct-outline", "Panel de administración", () => router.push("/(admin)/dashboard"), { last: true })}
+        </View>
+
+        <View style={[card, { paddingVertical: 4 }]}>
+          {row("moon-outline", "Modo oscuro", () => setThemeName(themeName === "light" ? "dark" : "light"), { checked: themeName !== "light" })}
+          {row("eye-outline", "“Seguí viendo” en el inicio", toggleRecentlyViewed, { checked: !profile?.hideHomeRecentlyViewed })}
+          {row("help-circle-outline", "Ver el tutorial de nuevo", () => openOnboarding())}
+          {row("log-out-outline", "Cerrar sesión", () => showAlert("Cerrar sesión", "¿Seguro que querés salir?", "info", () => { logout().then(() => router.replace("/(tabs)")).catch(() => {}); }, true, undefined, "Salir"), { last: true })}
+        </View>
+
+        <Pressable onPress={confirmDeleteAccount} accessibilityRole="button" style={{ minHeight: 48, alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ color: theme.error, fontSize: 15, fontWeight: "700" }}>Eliminar mi cuenta</Text>
+        </Pressable>
+        {Platform.OS === "web" && !dealer && <DownloadAppBanner message="Descargá la app para la mejor experiencia" />}
       </ScrollView>
 
-      {/* RATING MODAL */}
-      <Modal
-        animationType="slide"
-        transparent={true}
-        visible={ratingModalVisible}
-        onRequestClose={() => setRatingModalVisible(false)}
-      >
-        <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "center", padding: 20 }}>
-            <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 20, alignItems: "center" }}>
-                <Text style={{ color: theme.text, fontSize: 18, fontWeight: "bold", marginBottom: 16 }}>Calificar Vendedor</Text>
-                
-                <Text style={{ color: theme.textMuted, fontSize: 14, marginBottom: 12 }}>
-                    ¿Cómo fue tu experiencia con {selectedPurchase?.sellerName || "el vendedor"}?
-                </Text>
-
-                <View style={{ flexDirection: "row", gap: 8, marginBottom: 20 }}>
-                    {[1, 2, 3, 4, 5].map((star) => (
-                        <TouchableOpacity key={star} onPress={() => setRating(star)}>
-                            <Ionicons 
-                                name={star <= rating ? "star" : "star-outline"} 
-                                size={32} 
-                                color="#F59E0B" 
-                            />
-                        </TouchableOpacity>
-                    ))}
-                </View>
-
-                <TextInput
-                    style={{ 
-                        width: "100%", 
-                        backgroundColor: theme.inputBackground, 
-                        color: theme.text, 
-                        borderRadius: 8, 
-                        padding: 12, 
-                        minHeight: 80, 
-                        textAlignVertical: "top",
-                        marginBottom: 20
-                    }}
-                    placeholder="Escribí un comentario (opcional)..."
-                    placeholderTextColor={theme.textMuted}
-                    multiline
-                    value={review}
-                    onChangeText={setReview}
-                />
-
-                <View style={{ flexDirection: "row", gap: 12, width: "100%" }}>
-                    <TouchableOpacity 
-                        onPress={() => setRatingModalVisible(false)}
-                        style={{ flex: 1, padding: 12, alignItems: "center", borderRadius: 8, backgroundColor: theme.inputBackground }}
-                    >
-                        <Text style={{ color: theme.text, fontWeight: "600" }}>Cancelar</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity 
-                        onPress={submitRating}
-                        disabled={submittingRating}
-                        style={{ flex: 1, padding: 12, alignItems: "center", borderRadius: 8, backgroundColor: theme.accent }}
-                    >
-                        {submittingRating ? (
-                            <ActivityIndicator color="#FFF" size="small" />
-                        ) : (
-                            <Text style={{ color: "#FFF", fontWeight: "600" }}>Enviar</Text>
-                        )}
-                    </TouchableOpacity>
-                </View>
+      <Modal animationType="slide" transparent visible={ratingModalVisible} onRequestClose={() => setRatingModalVisible(false)}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(17,24,39,0.55)" }}>
+          <Pressable style={{ flex: 1, minHeight: 40 }} onPress={() => setRatingModalVisible(false)} accessibilityRole="button" accessibilityLabel="Cerrar" />
+          <View style={{ width: "100%", maxWidth: 560, alignSelf: "center", gap: 14, padding: 20, paddingBottom: Math.max(insets.bottom, 16) + 4, backgroundColor: theme.card, borderTopLeftRadius: 26, borderTopRightRadius: 26 }}>
+            <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 22, lineHeight: 27, fontWeight: "800", letterSpacing: -0.6 }}>¿Cómo te fue con {selectedPurchase?.sellerName || "el vendedor"}?</Text>
+            <View style={{ flexDirection: "row", justifyContent: "center" }}>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <Pressable key={n} onPress={() => setRating(n)} accessibilityRole="button" accessibilityLabel={`${n} ${n === 1 ? "estrella" : "estrellas"}`} accessibilityState={{ selected: rating === n }} style={{ width: 54, height: 54, alignItems: "center", justifyContent: "center" }}>
+                  <Ionicons name={n <= rating ? "star" : "star-outline"} size={38} color={theme.accentBright} />
+                </Pressable>
+              ))}
             </View>
-        </View>
+            <TextInput
+              value={review}
+              onChangeText={setReview}
+              accessibilityLabel="Comentario"
+              placeholder="Contá cómo te fue (opcional)"
+              placeholderTextColor={theme.textMuted}
+              multiline
+              submitBehavior="blurAndSubmit"
+              returnKeyType="done"
+              style={{ minHeight: 90, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, backgroundColor: theme.inputBackground, color: theme.inputText, fontFamily: "Inter_500Medium", fontSize: 16, textAlignVertical: "top" }}
+            />
+            {ratingFailed && <Text accessibilityLiveRegion="polite" style={{ color: theme.error, fontSize: 14, fontWeight: "600" }}>No se pudo enviar. Probá de nuevo.</Text>}
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              {button("Ahora no", () => setRatingModalVisible(false), { secondary: true })}
+              {button("Enviar", submitRating, { busy: submittingRating, disabled: rating === 0 })}
+            </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      <CustomAlert 
-        visible={alertConfig.visible}
-        title={alertConfig.title}
-        message={alertConfig.message}
-        type={alertConfig.type}
-        onClose={alertConfig.onClose}
-        showCancel={alertConfig.showCancel}
-        onCancel={alertConfig.onCancel}
-        confirmText={alertConfig.confirmText}
-        cancelText={alertConfig.cancelText}
-        options={alertConfig.options}
-      />
-      </WebContainer>
+      <CustomAlert {...alertConfig} />
     </SafeAreaView>
   );
 }

@@ -1,5 +1,7 @@
 import { CustomAlert } from "@/components/CustomAlert";
 import { Header } from "@/components/Header";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { cardElevation } from "@/config/theme";
 import { useAuth } from "@/contexts/AuthContext";
 import { ENTITLEMENT_ID, useRevenueCat } from "@/contexts/RevenueCatContext";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -10,49 +12,44 @@ import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { addDoc, collection } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 import { PurchasesPackage } from "react-native-purchases";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
-// Definición de la estructura visual de los planes.
-// maxCars/featuredPerMonth/seats van separados de "extras" a propósito — son
-// el único eje real de diferenciación entre planes (portal completo en los
-// 3), así que se muestran como stats grandes en vez de mezclarse en una
-// lista larga de checks que hacía ilegible la card.
 type PlanDefinition = {
   id: string; // Base ID (e.g., 'pro', 'pro_plus')
   title: string;
-  subtitle?: string; // e.g. "Recomendado", "Para agencias"
-  maxCars: number; // Infinity = ilimitados
+  subtitle: string;
+  maxCars: number;
   featuredPerMonth: number; // Infinity = ilimitados
   seats: number;
-  color: string;
+  extras: string[]; // lo que suma sobre los otros planes
   recommended?: boolean;
   packageIdMonthly: string; // ID en RevenueCat
   packageIdAnnual: string;  // ID en RevenueCat
-  fallbackPriceMonthly: number;
+  fallbackPriceMonthly: number; // solo se ven si la tienda no responde
   fallbackPriceAnnual: number;
-  hasTrial?: boolean;
-  comingSoon?: boolean; // New flag for future plans
 };
 
-// Bloque destacado "Portal de Agencias — todo incluido" — mismo contenido en
-// los 3 planes pagos, ver comparativa expandible (COMPARISON_ROWS) para el
-// resto de diferencias puntuales entre planes (boost, badges, flyers).
-const PORTAL_ITEMS = [
-  "CRM de leads: WhatsApp, Instagram, teléfono",
-  "Gestión de venta y postventa automática",
-  "Comisiones automáticas por vendedor",
-  "Reportes avanzados + performance de equipo",
-  "Panel comparativo vs. otras agencias",
-  "Carga masiva (CSV)",
+const INCLUDED = [
+  "Video del auto en cada publicación",
+  "Mejorar fotos y tapar la patente con IA",
+  "Tu logo sobre las fotos",
+  "Ficha del auto en PDF con código QR",
+  "Métricas avanzadas de tus publicaciones",
+  "Portal de Agencias en la computadora",
+  "Consultas de WhatsApp, Instagram y teléfono en un solo lugar",
+  "Seguimiento de la venta y de la posventa",
+  "Comisiones por vendedor, gastos y ganancia de cada auto",
+  "Reportes y comparación con otras agencias",
+  "Carga de muchos autos juntos con una planilla",
 ];
-const PLAN_EXTRAS = ["📹 Video Walkaround", "✨ Mejorar foto y tapar patente (IA)", "📄 Ficha PDF con QR"];
 
 const PLAN_DEFINITIONS: PlanDefinition[] = [
   {
     id: "pro",
-    title: "Plan PRO",
+    title: "PRO",
     subtitle: "Para agencias chicas",
     packageIdMonthly: "matchcars_pro_mensual",
     packageIdAnnual: "matchcars_pro_anual",
@@ -61,12 +58,11 @@ const PLAN_DEFINITIONS: PlanDefinition[] = [
     maxCars: 15,
     featuredPerMonth: 5,
     seats: 5,
-    color: "#4A90E2",
-    hasTrial: true,
+    extras: [],
   },
   {
     id: "pro_plus",
-    title: "Plan PRO Plus",
+    title: "PRO Plus",
     subtitle: "Para agencias en crecimiento",
     packageIdMonthly: "matchcars_pro_plus_mensual",
     packageIdAnnual: "matchcars_pro_plus_anual",
@@ -75,13 +71,12 @@ const PLAN_DEFINITIONS: PlanDefinition[] = [
     maxCars: 40,
     featuredPerMonth: 15,
     seats: 10,
-    color: "#50E3C2",
+    extras: ["Más visibilidad los fines de semana"],
     recommended: true,
-    hasTrial: true,
   },
   {
     id: "pro_dealer",
-    title: "Plan PRO Dealer",
+    title: "PRO Dealer",
     subtitle: "Para agencias de alto volumen",
     packageIdMonthly: "matchcars_dealer_mensual",
     packageIdAnnual: "matchcars_dealer_anual",
@@ -90,88 +85,16 @@ const PLAN_DEFINITIONS: PlanDefinition[] = [
     maxCars: 100,
     featuredPerMonth: Infinity,
     seats: 30,
-    color: "#9013FE",
-    hasTrial: true,
+    extras: ["Más visibilidad los fines de semana", "Generador de flyers"],
   },
 ];
-
-const COMPARISON_ROWS = [
-  { label: "Autos activos",     free: "1",        pro: "15",       proPlus: "40",        dealer: "100" },
-  { label: "Destacados / mes",  free: "—",        pro: "5",        proPlus: "15",        dealer: "∞" },
-  { label: "Métricas",          free: "—",        pro: "Avanzadas", proPlus: "Avanzadas", dealer: "Avanzadas" },
-  { label: "Boost fin de sem.", free: "—",        pro: "—",        proPlus: "✓",         dealer: "✓" },
-  { label: "Video walkaround",  free: "—",        pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "Mejorar foto (IA)", free: "—",        pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "Tapar patente (IA)", free: "—",       pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "Marca de agua (logo)", free: "—",     pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "CRM de Leads",      free: "—",        pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "Carga masiva CSV",  free: "—",        pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "Acceso al Portal de Agencias", free: "—", pro: "✓",     proPlus: "✓",         dealer: "✓" },
-  { label: "Usuarios de equipo en el portal", free: "—", pro: "5", proPlus: "10",        dealer: "30" },
-  { label: "Generador de flyers", free: "—",      pro: "—",        proPlus: "—",         dealer: "✓" },
-  { label: "Panel comparativo", free: "—",        pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "Gestión de venta (checklist+PDF)", free: "—", pro: "✓", proPlus: "✓",        dealer: "✓" },
-  { label: "Postventa automática", free: "—",     pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "Control de gastos/margen", free: "—", pro: "✓",        proPlus: "✓",         dealer: "✓" },
-  { label: "Comisiones automáticas", free: "—",   pro: "✓",        proPlus: "✓",         dealer: "✓" },
-];
-
-function ComparisonTable({ theme }: { theme: any }) {
-  const [expanded, setExpanded] = React.useState(false);
-  const cols = ["Gratis", "PRO", "PRO+", "Dealer"];
-  const colColors = ["#888", "#4A90E2", "#50E3C2", "#9013FE"];
-
-  return (
-    <View style={{ marginBottom: 24 }}>
-      <TouchableOpacity
-        onPress={() => setExpanded((p) => !p)}
-        style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 10 }}
-      >
-        <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={theme.accent} />
-        <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 13 }}>
-          {expanded ? "Ocultar comparativa" : "Ver comparativa de planes"}
-        </Text>
-      </TouchableOpacity>
-      {expanded && (
-        <View style={{ backgroundColor: theme.card, borderRadius: 16, overflow: "hidden", borderWidth: 1, borderColor: theme.badgeBorder }}>
-          {/* Header row */}
-          <View style={{ flexDirection: "row", borderBottomWidth: 1, borderBottomColor: theme.badgeBorder }}>
-            <View style={{ flex: 2, padding: 8 }} />
-            {cols.map((col, i) => (
-              <View key={col} style={{ flex: 1.5, padding: 8, alignItems: "center" }}>
-                <Text style={{ color: colColors[i], fontSize: 10, fontWeight: "800" }} numberOfLines={1}>{col}</Text>
-              </View>
-            ))}
-          </View>
-          {/* Data rows */}
-          {COMPARISON_ROWS.map((row, ri) => (
-            <View
-              key={row.label}
-              style={{ flexDirection: "row", backgroundColor: ri % 2 === 0 ? "transparent" : `${theme.accent}08`, borderBottomWidth: ri < COMPARISON_ROWS.length - 1 ? 1 : 0, borderBottomColor: theme.badgeBorder }}
-            >
-              <View style={{ flex: 2, padding: 8, justifyContent: "center" }}>
-                <Text style={{ color: theme.text, fontSize: 11 }}>{row.label}</Text>
-              </View>
-              {[row.free, row.pro, row.proPlus, row.dealer].map((val, i) => (
-                <View key={i} style={{ flex: 1.5, padding: 8, alignItems: "center", justifyContent: "center" }}>
-                  <Text style={{ color: val === "—" ? theme.textMuted : val === "✓" ? "#2ECC71" : colColors[i], fontSize: 11, fontWeight: val !== "—" ? "700" : "400" }}>
-                    {val}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          ))}
-        </View>
-      )}
-    </View>
-  );
-}
 
 export default function SubscribeScreen() {
   const { theme } = useTheme();
   const { user, profile, updatePlan } = useAuth();
   const { currentOffering, purchasePackage, isReady, restorePurchases, debugInfo, checkTrialOrIntroductoryPriceEligibility } = useRevenueCat();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   
   const [billingCycle, setBillingCycle] = useState<"monthly" | "annual">("monthly");
   const [purchasing, setPurchasing] = useState(false);
@@ -233,7 +156,12 @@ export default function SubscribeScreen() {
   };
 
   const isAdmin = profile?.role === 'admin';
-  const isPro = profile?.plan && profile.plan !== "free";
+  const isPro = !!profile?.plan && profile.plan !== "free";
+  // "pro_monthly" es "pro", pero "pro_plus_monthly" no.
+  const currentBase = (profile?.plan || "").replace(/_monthly$|_annual$/, "");
+  const currentPlan = PLAN_DEFINITIONS.find((p) => p.id === currentBase);
+  const [picked, setSelected] = useState<string | null>(null);
+  const selected = picked ?? currentPlan?.id ?? "pro_plus";
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -246,6 +174,7 @@ export default function SubscribeScreen() {
   const [consultingPlan, setConsultingPlan] = useState<string | null>(null);
   const [consultationText, setConsultationText] = useState("");
   const [sendingConsultation, setSendingConsultation] = useState(false);
+  const [consultationFailed, setConsultationFailed] = useState(false);
 
   const handleConsultation = async () => {
     if (!user || !consultingPlan) return;
@@ -262,6 +191,7 @@ export default function SubscribeScreen() {
     }
     
     setSendingConsultation(true);
+    setConsultationFailed(false);
     try {
       // Create a document in the 'mail' collection which is already configured with Trigger Email extension
       // and likely has correct permissions for authenticated users.
@@ -298,14 +228,14 @@ export default function SubscribeScreen() {
       // Then show the success alert
       setTimeout(() => {
         showAlert(
-          "Consulta enviada", 
-          "Tu interés ha sido registrado. Un asesor se pondrá en contacto con vos a la brevedad para brindarte más información sobre el plan Dealer PRO Plus.",
+          "Consulta enviada",
+          "Te vamos a escribir a tu mail para contarte más sobre el plan.",
           "success"
         );
-      }, 100);
+      }, 450); // iOS no abre un aviso mientras se está cerrando otro panel
     } catch (e: any) {
       console.error(e);
-      showAlert("Error", "No pudimos enviar tu consulta en este momento. Por favor intentá más tarde.", "error");
+      setConsultationFailed(true);
     } finally {
       setSendingConsultation(false);
     }
@@ -316,6 +246,7 @@ export default function SubscribeScreen() {
         router.push("/login");
         return;
     }
+    setConsultationFailed(false);
     setConsultingPlan(planId);
   };
 
@@ -397,7 +328,7 @@ export default function SubscribeScreen() {
       showAlert("¡Éxito!", "Suscripción activada correctamente.", "success", () => router.back());
     } catch (error: any) {
       if (!error.userCancelled) {
-        showAlert("Error", "No se pudo procesar la compra. Intenta nuevamente.", "error");
+        showAlert("Error", "No se pudo procesar la compra. Probá de nuevo.", "error");
       }
     } finally {
       setPurchasing(false);
@@ -414,7 +345,7 @@ export default function SubscribeScreen() {
 
     showAlert(
       "Volver al plan gratuito",
-      "La facturación se gestiona desde la tienda (App Store / Google Play). Este cambio solo actualiza tu plan dentro de Matchcars.\n\n¿Querés continuar?",
+      "Esto cambia tu plan en MatchCars, pero no corta el cobro: eso se cancela desde la tienda (App Store o Google Play).\n\nSi la suscripción sigue activa ahí, te la van a seguir cobrando. ¿Querés seguir?",
       "info",
       async () => {
         try {
@@ -438,10 +369,11 @@ export default function SubscribeScreen() {
     if (restoring) return;
     setRestoring(true);
     try {
-      await restorePurchases();
-      showAlert("Restaurado", "Tus compras han sido restauradas.", "success");
-    } catch (e) {
-      showAlert("Aviso", "No se encontraron compras para restaurar o hubo un error.", "info");
+      const found = await restorePurchases();
+      if (found) showAlert("Suscripción encontrada", "Tu suscripción está activa en esta cuenta de la tienda.", "success");
+      else showAlert("Sin compras", "No encontramos una suscripción activa en esta cuenta de la tienda.", "info");
+    } catch {
+      showAlert("No se pudo buscar", "Revisá la conexión y probá de nuevo.", "error");
     } finally {
       setRestoring(false);
     }
@@ -452,388 +384,195 @@ export default function SubscribeScreen() {
     return currentOffering?.availablePackages.find(p => p.identifier === identifier);
   };
 
-  // if (!isReady && !isAdmin) {
-  //   return (
-  //     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background, justifyContent: "center", alignItems: "center" }}>
-  //        <ActivityIndicator size="large" color={theme.accent} />
-  //     </SafeAreaView>
-  //   );
-  // }
+  const plan = PLAN_DEFINITIONS.find((p) => p.id === selected)!;
+  const annual = billingCycle === "annual";
+  const packageOf = (p: PlanDefinition, cycle = billingCycle) => getPackage(cycle === "annual" ? p.packageIdAnnual : p.packageIdMonthly);
+  const priceOf = (p: PlanDefinition) => packageOf(p)?.product.priceString ?? `US$ ${(annual ? p.fallbackPriceAnnual : p.fallbackPriceMonthly).toLocaleString("es-AR", { minimumFractionDigits: 2 })}`;
+  const savingOf = (p: PlanDefinition) => {
+    const month = packageOf(p, "monthly")?.product.price ?? p.fallbackPriceMonthly;
+    const year = packageOf(p, "annual")?.product.price ?? p.fallbackPriceAnnual;
+    return Math.round((1 - year / (month * 12)) * 100);
+  };
+  // Solo se promete la prueba si la tienda la ofrece y a esta persona le corresponde.
+  const trialOf = (p: PlanDefinition) => {
+    const product = packageOf(p)?.product;
+    const intro = product?.introPrice;
+    if (!product || intro?.price !== 0 || trialEligibility[product.identifier]?.status !== 2) return null;
+    const n = intro.periodNumberOfUnits;
+    const units: Record<string, [string, string]> = { DAY: ["día", "días"], WEEK: ["semana", "semanas"], MONTH: ["mes", "meses"], YEAR: ["año", "años"] };
+    const unit = units[String(intro.periodUnit)] ?? units[["DAY", "WEEK", "MONTH", "YEAR"][Number(intro.periodUnit)]];
+    return unit ? `${n} ${n === 1 ? unit[0] : unit[1]} gratis` : "Prueba gratis";
+  };
+  const period = annual ? "por año" : "por mes";
+  const pack = packageOf(plan);
+  const trial = trialOf(plan);
+  const isCurrent = currentBase === plan.id;
+
+  const card = [cardElevation, { backgroundColor: theme.card, borderRadius: 24, padding: 18 }];
+  const accent = { color: theme.accent, fontWeight: "800" as const };
+  const cardTitle = (text: string) => <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 20, lineHeight: 25, fontWeight: "800", letterSpacing: -0.6 }}>{text}</Text>;
+  const link = (label: string, onPress: () => void, disabled = false) => (
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" style={({ pressed }) => ({ minHeight: 46, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, opacity: pressed || disabled ? 0.6 : 1 })}>
+      <Text style={{ color: theme.accent, fontSize: 15, fontWeight: "700", textAlign: "center" }}>{label}</Text>
+    </Pressable>
+  );
+  const button = (label: string, onPress: () => void, opts: { secondary?: boolean; busy?: boolean; disabled?: boolean } = {}) => (
+    <Pressable
+      onPress={onPress}
+      disabled={opts.busy || opts.disabled}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!(opts.busy || opts.disabled), busy: !!opts.busy }}
+      style={({ pressed }) => ({ flex: 1, minHeight: 54, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, borderRadius: 16, backgroundColor: opts.secondary ? theme.card : theme.buttonBackground, borderWidth: opts.secondary ? 2 : 0, borderColor: theme.text, opacity: opts.busy || opts.disabled ? 0.5 : pressed ? 0.8 : 1 })}
+    >
+      {opts.busy ? <ActivityIndicator color={opts.secondary ? theme.text : theme.buttonText} /> : <Text style={{ color: opts.secondary ? theme.text : theme.buttonText, fontSize: 18, fontWeight: "800", letterSpacing: -0.3, textAlign: "center" }}>{label}</Text>}
+    </Pressable>
+  );
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <Header title="Planes" showBack onBackPress={handleBack} />
-      <ScrollView contentContainerStyle={{ padding: 16 }}>
-        <Text style={{ color: theme.text, fontSize: 16, textAlign: "center", marginBottom: 24 }}>
-          {isAdmin ? "MODO ADMIN ACTIVADO: Selección directa habilitada" : "Elegí el plan que mejor se adapte a tus necesidades y potenciá tus ventas."}
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions onBackPress={handleBack} />
+      <ScrollView contentContainerStyle={{ width: "100%", maxWidth: 560, alignSelf: "center", padding: 16, paddingTop: 0, paddingBottom: 28, gap: 14 }}>
+        <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>Vendé <Text style={accent}>más autos</Text> a la vez.</Text>
+        <Text style={{ color: theme.textMuted, fontSize: 16, lineHeight: 22, marginTop: -6 }}>
+          {isPro ? `Hoy tenés el plan ${currentPlan?.title ?? "PRO"}.` : "Gratis podés tener 1 auto publicado. Con un plan, muchos más y con más herramientas."}
         </Text>
 
-        {/* Modal de Consulta */}
-        <Modal
-          visible={!!consultingPlan}
-          transparent={true}
-          animationType="fade"
-          onRequestClose={() => setConsultingPlan(null)}
-        >
-          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
-            <View style={{ backgroundColor: theme.card, borderRadius: 20, padding: 24, width: '100%', maxWidth: 400 }}>
-                <Text style={{ color: theme.text, fontSize: 20, fontWeight: '800', marginBottom: 8 }}>Solicitar Información</Text>
-                <Text style={{ color: theme.textMuted, fontSize: 14, marginBottom: 20 }}>
-                    Dejanos un mensaje y un asesor te contactará para brindarte detalles exclusivos sobre el plan {PLAN_DEFINITIONS.find(p => p.id === consultingPlan)?.title}.
-                </Text>
-                
-                <TextInput
-                    value={consultationText}
-                    onChangeText={setConsultationText}
-                    placeholder="Escribí tu mensaje aquí (opcional)..."
-                    placeholderTextColor={theme.textMuted}
-                    multiline
-                    numberOfLines={4}
-                    style={{
-                        backgroundColor: theme.inputBackground,
-                        color: theme.text,
-                        borderRadius: 12,
-                        padding: 12,
-                        height: 120,
-                        textAlignVertical: 'top',
-                        marginBottom: 20,
-                        borderWidth: 1,
-                        borderColor: theme.badgeBorder
-                    }}
-                />
-
-                <View style={{ flexDirection: 'row', gap: 12 }}>
-                    <TouchableOpacity 
-                        onPress={() => setConsultingPlan(null)}
-                        style={{ flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: 'center', backgroundColor: theme.inputBackground }}
-                    >
-                        <Text style={{ color: theme.text, fontWeight: '700' }}>Cancelar</Text>
-                    </TouchableOpacity>
-                    
-                    <TouchableOpacity 
-                        onPress={handleConsultation}
-                        disabled={sendingConsultation}
-                        style={{ flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: 'center', backgroundColor: theme.accent }}
-                    >
-                        {sendingConsultation ? (
-                            <ActivityIndicator color="#FFF" />
-                        ) : (
-                            <Text style={{ color: "#FFF", fontWeight: '700' }}>Enviar Consulta</Text>
-                        )}
-                    </TouchableOpacity>
-                </View>
-            </View>
-          </View>
-        </Modal>
-
-        {/* Toggle Mensual / Anual */}
-        <View style={{ flexDirection: "row", justifyContent: "center", marginBottom: 24 }}>
-          <View style={{ flexDirection: "row", backgroundColor: theme.card, borderRadius: 20, padding: 4, borderWidth: 1, borderColor: theme.badgeBorder }}>
-            <TouchableOpacity
-              onPress={() => setBillingCycle("monthly")}
-              style={{
-                paddingVertical: 8,
-                paddingHorizontal: 16,
-                borderRadius: 16,
-                backgroundColor: billingCycle === "monthly" ? theme.accent : "transparent",
-              }}
-            >
-              <Text style={{ color: billingCycle === "monthly" ? "#FFF" : theme.text, fontWeight: "600" }}>Mensual</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => setBillingCycle("annual")}
-              style={{
-                paddingVertical: 8,
-                paddingHorizontal: 16,
-                borderRadius: 16,
-                backgroundColor: billingCycle === "annual" ? theme.accent : "transparent",
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4
-              }}
-            >
-              <Text style={{ color: billingCycle === "annual" ? "#FFF" : theme.text, fontWeight: "600" }}>Anual</Text>
-              <View style={{ backgroundColor: "#2ECC71", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8 }}>
-                <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "800" }}>AHORRA</Text>
-              </View>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Tabla Comparativa */}
-        <ComparisonTable theme={theme} />
-
-        <View style={{ gap: 20 }}>
-          {PLAN_DEFINITIONS.map((planDef) => {
-            const packageId = billingCycle === "monthly" ? planDef.packageIdMonthly : planDef.packageIdAnnual;
-            const rcPackage = getPackage(packageId);
-            const product = rcPackage?.product;
-            const introPrice = product?.introPrice;
-            
-            // Verificar elegibilidad (status 2 = ELIGIBLE)
-            const eligibilityData = trialEligibility[product?.identifier || ""];
-            const isEligible = eligibilityData?.status === 2;
-
-            // Detectar si hay prueba gratis real configurada en la tienda y el usuario es elegible
-            const hasFreeTrial = introPrice && introPrice.price === 0 && isEligible;
-
-            // Formatear duración del trial
-            let trialDurationText = "7 días"; // Default fallback
-            if (hasFreeTrial) {
-                const unit = introPrice.periodUnit;
-                const count = introPrice.periodNumberOfUnits;
-                // Mapeo simple (RevenueCat devuelve strings en versiones recientes, pero por seguridad...)
-                // @ts-ignore - RevenueCat types might vary between versions
-                if (unit === 'DAY' || unit === 0) trialDurationText = `${count} días`;
-                // @ts-ignore
-                else if (unit === 'WEEK' || unit === 1) trialDurationText = `${count} ${count === 1 ? 'semana' : 'semanas'}`;
-                // @ts-ignore
-                else if (unit === 'MONTH' || unit === 2) trialDurationText = `${count} ${count === 1 ? 'mes' : 'meses'}`;
-                // @ts-ignore
-                else if (unit === 'YEAR' || unit === 3) trialDurationText = `${count} ${count === 1 ? 'año' : 'años'}`;
-            }
-
-            // Lógica de precio para mostrar
-            const priceString = product 
-                ? product.priceString 
-                : `USD $${billingCycle === "monthly" ? planDef.fallbackPriceMonthly : planDef.fallbackPriceAnnual}`;
-
-            const period = billingCycle === "monthly" ? "/ mes" : "/ año";
-            
-            // Strip billing cycle suffix before comparing so "pro_monthly" matches planDef.id "pro"
-            // but "pro_plus_monthly" does NOT match planDef.id "pro"
-            const planBase = (profile?.plan || "").replace(/_monthly$|_annual$/, "");
-            const isCurrentPlan = !!profile?.plan && planBase === planDef.id;
-
-            // Decidir si mostramos el badge de trial
-            const showTrialBadge = hasFreeTrial || (!rcPackage && planDef.hasTrial);
-
+        <View accessibilityRole="radiogroup" style={{ flexDirection: "row", padding: 4, borderRadius: 18, backgroundColor: theme.inputBackground }}>
+          {([["monthly", "Por mes"], ["annual", "Por año"]] as const).map(([value, label]) => {
+            const active = billingCycle === value;
             return (
-              <View 
-                key={planDef.id} 
-                style={{
-                  backgroundColor: theme.card,
-                  borderRadius: 24,
-                  padding: 24,
-                  borderWidth: isCurrentPlan ? 2.5 : 1,
-                  borderColor: isCurrentPlan ? planDef.color : theme.badgeBorder,
-                  position: "relative",
-                  opacity: planDef.comingSoon ? 0.7 : isCurrentPlan ? 1 : 0.72,
-                  shadowColor: isCurrentPlan ? planDef.color : "transparent",
-                  shadowOffset: { width: 0, height: 0 },
-                  shadowOpacity: isCurrentPlan ? 0.35 : 0,
-                  shadowRadius: isCurrentPlan ? 12 : 0,
-                  elevation: isCurrentPlan ? 6 : 0,
-                }}
-              >
-                {isCurrentPlan && (
-                  <View style={{ position: "absolute", top: -12, left: 24, backgroundColor: "#2ECC71", paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, flexDirection: "row", alignItems: "center", gap: 4 }}>
-                    <Ionicons name="checkmark-circle" size={12} color="#FFF" />
-                    <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>TU PLAN ACTUAL</Text>
-                  </View>
-                )}
-
-                {planDef.recommended && !isCurrentPlan && (
-                  <View style={{ position: "absolute", top: -12, right: 24, backgroundColor: planDef.color, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 }}>
-                    <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>RECOMENDADO</Text>
-                  </View>
-                )}
-
-                {planDef.comingSoon && (
-                  <View style={{ position: "absolute", top: -12, right: 24, backgroundColor: "#555", paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 }}>
-                    <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>CONSULTAR</Text>
-                  </View>
-                )}
-
-                <View>
-                  <Text style={{ color: planDef.color, fontWeight: "800", fontSize: 24, textTransform: "uppercase" }}>
-                    {planDef.title}
-                  </Text>
-                  {planDef.subtitle && (
-                    <Text style={{ color: theme.textMuted, fontSize: 14, marginTop: 4 }}>
-                      {planDef.subtitle}
-                    </Text>
-                  )}
-                  {showTrialBadge && !planDef.comingSoon && (
-                    <View style={{ alignSelf: "flex-start", marginTop: 4, backgroundColor: "#E8F5E9", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
-                        <Text style={{ color: "#2E7D32", fontSize: 10, fontWeight: "700" }}>
-                            PRUEBA {hasFreeTrial ? trialDurationText.toUpperCase() : "7 DÍAS"} GRATIS
-                        </Text>
-                    </View>
-                  )}
-                  <View style={{ marginTop: 4 }}>
-                      <View style={{ flexDirection: "row", alignItems: "baseline" }}>
-                        <Text style={{ color: theme.text, fontSize: 28, fontWeight: "800" }}>
-                          {planDef.comingSoon ? "Consultar" : priceString}
-                        </Text>
-                        {!planDef.comingSoon && (
-                          <Text style={{ color: theme.textMuted, fontSize: 14, fontWeight: "600", marginLeft: 4 }}>
-                            {period}
-                          </Text>
-                        )}
-                      </View>
-                      {showTrialBadge && !planDef.comingSoon && (
-                          <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>
-                              Después de la prueba, se renovará automáticamente.
-                          </Text>
-                      )}
-                  </View>
-                  
-                  {!planDef.comingSoon && (
-                    <View style={{ flexDirection: "row", marginTop: 16, borderTopWidth: 1, borderBottomWidth: 1, borderColor: theme.badgeBorder, paddingVertical: 10 }}>
-                      <View style={{ flex: 1, alignItems: "center" }}>
-                        <Text style={{ color: theme.text, fontWeight: "800", fontSize: 18 }}>
-                          {Number.isFinite(planDef.maxCars) ? planDef.maxCars : "∞"}
-                        </Text>
-                        <Text style={{ color: theme.textMuted, fontSize: 10, textAlign: "center" }}>autos activos</Text>
-                      </View>
-                      <View style={{ flex: 1, alignItems: "center", borderLeftWidth: 1, borderColor: theme.badgeBorder }}>
-                        <Text style={{ color: theme.text, fontWeight: "800", fontSize: 18 }}>
-                          {Number.isFinite(planDef.featuredPerMonth) ? planDef.featuredPerMonth : "∞"}
-                        </Text>
-                        <Text style={{ color: theme.textMuted, fontSize: 10, textAlign: "center" }}>destacados/mes</Text>
-                      </View>
-                      <View style={{ flex: 1, alignItems: "center", borderLeftWidth: 1, borderColor: theme.badgeBorder }}>
-                        <Text style={{ color: theme.text, fontWeight: "800", fontSize: 18 }}>{planDef.seats}</Text>
-                        <Text style={{ color: theme.textMuted, fontSize: 10, textAlign: "center" }}>usuarios de portal</Text>
-                      </View>
-                    </View>
-                  )}
-
-                  {!planDef.comingSoon && (
-                    <View style={{ marginTop: 12, backgroundColor: `${theme.accent}18`, borderWidth: 1, borderColor: theme.accent, borderRadius: 10, padding: 10, gap: 6 }}>
-                      <Text style={{ color: theme.accent, fontWeight: "800", fontSize: 11, textTransform: "uppercase", letterSpacing: 0.3 }}>
-                        Portal de Agencias — todo incluido
-                      </Text>
-                      {PORTAL_ITEMS.map((item, i) => (
-                        <Text key={i} style={{ color: theme.text, fontSize: 12.5 }}>
-                          • {item}
-                        </Text>
-                      ))}
-                    </View>
-                  )}
-
-                  <View style={{ marginTop: 12, gap: 8 }}>
-                    {(planDef.comingSoon ? [] : PLAN_EXTRAS).map((feature, i) => (
-                      <View key={i} style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
-                        <Ionicons name="checkmark-circle" size={16} color={planDef.color} />
-                        <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>{feature}</Text>
-                      </View>
-                    ))}
-                  </View>
-
-                  <TouchableOpacity
-                    disabled={purchasing || isCurrentPlan}
-                    onPress={() => {
-                        if (planDef.comingSoon || !rcPackage) {
-                            handleConsultationButtonClick(planDef.id);
-                        } else {
-                            handleSubscribe(rcPackage, planDef.id);
-                        }
-                    }}
-                    style={{
-                      backgroundColor: isCurrentPlan ? "#2ECC71" : planDef.color,
-                      borderRadius: 12,
-                      paddingVertical: 14,
-                      marginTop: 20,
-                      alignItems: "center",
-                      opacity: isCurrentPlan ? 0.85 : 1,
-                    }}
-                  >
-                    {purchasing ? (
-                        <ActivityIndicator color="#FFF" />
-                    ) : (
-                        <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 16 }}>
-                        {isCurrentPlan
-                           ? "✓ Tu plan actual"
-                           : isAdmin && rcPackage
-                             ? "Asignar Gratis (Admin)"
-                             : planDef.comingSoon || !rcPackage
-                               ? "Solicitar cambio de plan"
-                               : showTrialBadge ? "Comenzar Prueba Gratis" : "Suscribirme"
-                        }
-                        </Text>
-                    )}
-                  </TouchableOpacity>
-                </View>
-              </View>
+              <Pressable key={value} onPress={() => setBillingCycle(value)} accessibilityRole="radio" accessibilityState={{ checked: active }} style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: active ? theme.ink : "transparent" }}>
+                <Text style={{ color: active ? "#FFFFFF" : theme.textMuted, fontSize: 15, fontWeight: "700" }}>{label}</Text>
+              </Pressable>
             );
           })}
         </View>
 
-        {isPro && (
-          <View style={{ marginTop: 32, alignItems: "center" }}>
-            <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: "center", marginBottom: 8 }}>
-              ¿Ya no querés un plan PRO? Podés volver al plan gratuito cuando quieras.
-            </Text>
-            <TouchableOpacity
-              onPress={handleDowngradeToFree}
-              disabled={purchasing}
-              style={{
-                paddingHorizontal: 16,
-                paddingVertical: 10,
-                borderRadius: 999,
-                borderWidth: 1,
-                borderColor: theme.textMuted,
-                backgroundColor: theme.background,
-              }}
-            >
-              <Text style={{ color: theme.textMuted, fontWeight: "700", fontSize: 12 }}>
-                Volver al plan gratuito
-              </Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Enlaces Legales (Requerido por Apple) */}
-        <View style={{ marginTop: 40, paddingBottom: 20, alignItems: 'center' }}>
-          
-          <TouchableOpacity 
-            onPress={handleRestorePurchases}
-            disabled={restoring}
-            style={{ marginBottom: 20, padding: 10 }}
-          >
-             <Text style={{ color: theme.accent, fontSize: 14, fontWeight: "600" }}>
-               {restoring ? "Restaurando..." : "Restaurar Compras"}
-             </Text>
-          </TouchableOpacity>
-
-          <Text style={{ color: theme.textMuted, fontSize: 11, textAlign: "center", marginBottom: 16, paddingHorizontal: 20 }}>
-            El pago se cargará a tu cuenta de Apple ID o Google Play al confirmar la compra. 
-            La suscripción se renueva automáticamente a menos que se cancele al menos 24 horas antes del final del período actual. 
-            Podés gestionar y cancelar tus suscripciones desde la configuración de tu cuenta en la tienda de aplicaciones.
-          </Text>
-
-          <View style={{ flexDirection: 'row', gap: 20 }}>
-            <TouchableOpacity onPress={() => router.push("/legal-terms" as any)}>
-              <Text style={{ color: theme.textMuted, fontSize: 12, textDecorationLine: 'underline' }}>
-                Términos de Uso
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => router.push("/privacy" as any)}>
-              <Text style={{ color: theme.textMuted, fontSize: 12, textDecorationLine: 'underline' }}>
-                Política de Privacidad
-              </Text>
-            </TouchableOpacity>
-          </View>
+        <View accessibilityRole="radiogroup" style={{ gap: 12 }}>
+          {PLAN_DEFINITIONS.map((p) => {
+            const active = selected === p.id;
+            const current = currentBase === p.id;
+            const tag = current ? "Tu plan" : p.recommended ? "Recomendado" : null;
+            const saving = savingOf(p);
+            return (
+              <Pressable
+                key={p.id}
+                onPress={() => setSelected(p.id)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                accessibilityLabel={`${p.title}, ${priceOf(p)} ${period}. ${p.subtitle}${tag ? `. ${tag}` : ""}`}
+                style={[cardElevation, { backgroundColor: theme.card, borderRadius: 24, padding: 16, gap: 10, borderWidth: 2.5, borderColor: active ? theme.accent : theme.card }]}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                  <Ionicons name={active ? "checkmark-circle" : "ellipse-outline"} size={26} color={active ? theme.accentBright : theme.textMuted} />
+                  <Text style={{ flexShrink: 1, color: theme.title, fontSize: 22, fontWeight: "800", letterSpacing: -0.7 }}>{p.title}</Text>
+                  {!!tag && (
+                    <View style={{ marginLeft: "auto", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 99, backgroundColor: current ? theme.goodBackground : theme.accentSoft }}>
+                      <Text style={{ color: current ? theme.goodText : theme.accentSoftText, fontSize: 13, fontWeight: "700" }}>{tag}</Text>
+                    </View>
+                  )}
+                </View>
+                <View>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 6 }}>
+                    <Text style={{ color: theme.text, fontSize: 24, fontWeight: "800", letterSpacing: -0.8 }}>{priceOf(p)}</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 15, fontWeight: "600" }}>{period}</Text>
+                    {annual && saving > 0 && <Text style={{ color: theme.goodText, fontSize: 15, fontWeight: "700" }}>Ahorrás {saving}%</Text>}
+                  </View>
+                  <Text style={{ color: theme.textMuted, fontSize: 14 }}>{p.subtitle}</Text>
+                </View>
+                <View style={{ gap: 5 }}>
+                  {[`${p.maxCars} autos publicados`, Number.isFinite(p.featuredPerMonth) ? `${p.featuredPerMonth} destacados por mes` : "Destacados sin límite", `${p.seats} usuarios en el portal`, ...p.extras].map((line) => (
+                    <View key={line} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Ionicons name="checkmark" size={18} color={theme.accentBright} />
+                      <Text style={{ flex: 1, color: theme.text, fontSize: 15 }}>{line}</Text>
+                    </View>
+                  ))}
+                </View>
+              </Pressable>
+            );
+          })}
         </View>
 
-        <View style={{ height: 40 }} />
+        <View style={[card, { gap: 10 }]}>
+          {cardTitle("Los tres planes incluyen")}
+          {INCLUDED.map((line) => (
+            <View key={line} style={{ flexDirection: "row", gap: 8 }}>
+              <Ionicons name="checkmark-circle" size={20} color={theme.accentBright} />
+              <Text style={{ flex: 1, color: theme.text, fontSize: 15, lineHeight: 20 }}>{line}</Text>
+            </View>
+          ))}
+        </View>
+
+        <View style={{ gap: 2 }}>
+          {link(restoring ? "Buscando tus compras…" : "Restaurar compras", handleRestorePurchases, restoring)}
+          {isPro && (
+            <>
+              {Platform.OS !== "web" && link("Administrar o cancelar en la tienda", () => Linking.openURL(Platform.OS === "ios" ? "https://apps.apple.com/account/subscriptions" : "https://play.google.com/store/account/subscriptions").catch(() => {}))}
+              {link("Volver al plan gratuito", handleDowngradeToFree, purchasing)}
+            </>
+          )}
+        </View>
+        <Text style={{ color: theme.textMuted, fontSize: 13, lineHeight: 19, textAlign: "center" }}>
+          El pago se carga a tu cuenta de Apple ID o Google Play al confirmar la compra. La suscripción se renueva sola, salvo que la canceles al menos 24 horas antes de que termine el período. Podés administrarla y cancelarla desde la configuración de tu cuenta en la tienda.
+        </Text>
+        <View style={{ flexDirection: "row", justifyContent: "center" }}>
+          {link("Términos de uso", () => router.push("/legal-terms" as any))}
+          {link("Privacidad", () => router.push("/privacy" as any))}
+        </View>
+
+        {isAdmin && (
+          <View style={{ padding: 16, backgroundColor: "#000", borderRadius: 16, gap: 2 }}>
+            <Text style={{ color: "#0F0", fontWeight: "700" }}>Solo lo ven los administradores</Text>
+            <Text style={{ color: "#FFF", fontSize: 12 }}>Tienda configurada: {debugInfo?.isConfigured ? "sí" : "no"} · Error: {debugInfo?.initError || "ninguno"}</Text>
+            <Text style={{ color: "#FFF", fontSize: 12 }}>Ofertas: {debugInfo?.allOfferings.join(", ") || "ninguna"} · Actual: {currentOffering?.identifier || "ninguna"}</Text>
+            <Text style={{ color: "#FFF", fontSize: 12 }}>Paquetes: {currentOffering?.availablePackages.map((p) => p.identifier).join(", ") || "ninguno"}</Text>
+          </View>
+        )}
       </ScrollView>
 
-      <CustomAlert {...alertConfig} />
-      {/* Debug Info para Admins */}
-      {isAdmin && (
-          <View style={{ padding: 16, marginTop: 20, backgroundColor: "#000", borderRadius: 8 }}>
-              <Text style={{ color: "#0F0", fontWeight: "bold", marginBottom: 8 }}>[DEBUG INFO]</Text>
-              <Text style={{ color: "#FFF", fontSize: 10 }}>Configured: {debugInfo?.isConfigured ? 'YES' : 'NO'}</Text>
-              <Text style={{ color: "#FFF", fontSize: 10 }}>Init Error: {debugInfo?.initError || 'None'}</Text>
-              <Text style={{ color: "#FFF", fontSize: 10 }}>Offerings Found: {debugInfo?.allOfferings.join(', ') || 'None'}</Text>
-              <Text style={{ color: "#FFF", fontSize: 10 }}>Current Offering: {currentOffering?.identifier || 'NULL'}</Text>
-              <Text style={{ color: "#FFF", fontSize: 10 }}>Packages: {currentOffering?.availablePackages.map(p => p.identifier).join(', ') || 'None'}</Text>
+      <View style={{ backgroundColor: theme.card, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 12, paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 12) }}>
+        <View style={{ width: "100%", maxWidth: 528, alignSelf: "center", gap: 8 }}>
+          <View style={{ flexDirection: "row" }}>
+            {button(
+              isCurrent ? "Ya tenés este plan" : !pack ? `Consultar por el ${plan.title}` : isAdmin ? "Asignar gratis (admin)" : trial ? `Probar ${trial}` : `Suscribirme al ${plan.title}`,
+              () => (pack ? handleSubscribe(pack, plan.id) : handleConsultationButtonClick(plan.id)),
+              { busy: purchasing, disabled: isCurrent }
+            )}
           </View>
-      )}
-      <View style={{ height: 40 }} />
+          {!isCurrent && !!pack && !isAdmin && (
+            <Text style={{ color: theme.textMuted, fontSize: 13, textAlign: "center" }}>{trial ? "Después, " : ""}{priceOf(plan)} {period}. Se renueva sola hasta que la canceles.</Text>
+          )}
+        </View>
+      </View>
+
+      <Modal visible={!!consultingPlan} transparent animationType="slide" onRequestClose={() => setConsultingPlan(null)}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(17,24,39,0.55)" }}>
+          <Pressable style={{ flex: 1, minHeight: 40 }} onPress={() => setConsultingPlan(null)} accessibilityRole="button" accessibilityLabel="Cerrar" />
+          <View style={{ width: "100%", maxWidth: 560, alignSelf: "center", gap: 14, padding: 20, paddingBottom: Math.max(insets.bottom, 16) + 4, backgroundColor: theme.card, borderTopLeftRadius: 26, borderTopRightRadius: 26 }}>
+            <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 22, lineHeight: 27, fontWeight: "800", letterSpacing: -0.6 }}>Consultar por el {plan.title}</Text>
+            <Text style={{ color: theme.textMuted, fontSize: 15, lineHeight: 21 }}>Dejanos un mensaje y te escribimos a tu mail.</Text>
+            <TextInput
+              value={consultationText}
+              onChangeText={setConsultationText}
+              accessibilityLabel="Tu mensaje"
+              placeholder="¿Qué querés saber? (opcional)"
+              placeholderTextColor={theme.textMuted}
+              multiline
+              submitBehavior="blurAndSubmit"
+              returnKeyType="done"
+              style={{ minHeight: 100, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, backgroundColor: theme.inputBackground, color: theme.inputText, fontFamily: "Inter_500Medium", fontSize: 16, textAlignVertical: "top" }}
+            />
+            {consultationFailed && <Text accessibilityLiveRegion="polite" style={{ color: theme.error, fontSize: 14, fontWeight: "600" }}>No se pudo enviar. Probá de nuevo.</Text>}
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              {button("Cancelar", () => setConsultingPlan(null), { secondary: true })}
+              {button("Enviar", handleConsultation, { busy: sendingConsultation })}
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <CustomAlert {...alertConfig} />
     </SafeAreaView>
   );
 }

@@ -174,7 +174,7 @@ export function getPlanBadgeInfo(plan: SubscriptionPlan | string): {
   if (plan.includes("pro_dealer")) {
     return {
       label: "AGENCIA",
-      color: "#9013FE",
+      color: "#111827",
       textColor: "#FFF",
     };
   }
@@ -182,16 +182,16 @@ export function getPlanBadgeInfo(plan: SubscriptionPlan | string): {
   if (plan.includes("pro_plus")) {
     return {
       label: "PRO PLUS",
-      color: "#50E3C2",
-      textColor: "#000",
+      color: "#FFEDE0",
+      textColor: "#9A3412",
     };
   }
   
   if (plan.includes("pro")) {
     return {
       label: "PRO",
-      color: "#4A90E2",
-      textColor: "#FFF",
+      color: "#FFEDE0",
+      textColor: "#9A3412",
     };
   }
   

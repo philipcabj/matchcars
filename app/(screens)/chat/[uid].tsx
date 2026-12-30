@@ -1,26 +1,35 @@
-import { cdnImage } from "@/lib/cloudinary";
-import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { CustomAlert } from "@/components/CustomAlert";
-import { OfferCard } from "@/components/OfferCard";
+import { DealPanel } from "@/components/chat/DealPanel";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
 import { Header } from "@/components/Header";
+import { Avatar } from "@/components/ui/Avatar";
+import { EmptyState, LoginPrompt } from "@/components/ui/EmptyState";
+import { Text } from "@/components/ui/Text";
 import { WebContainer } from "@/components/WebContainer";
+import { cardElevation } from "@/config/theme";
+import { TransferGuideMessage } from "@/config/transfer";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
+import { cdnImage } from "@/lib/cloudinary";
+import { type DealRole, dealStage, ourSale } from "@/lib/dealState";
 import { db } from "@/lib/firebase";
 import { logger } from "@/lib/logger";
-import { sendNotificationEmail } from "@/lib/mail";
+import { money } from "@/lib/money";
 import { sendPushNotification } from "@/lib/notifications";
+import { type Person, toPerson } from "@/lib/person";
 import { submitSellerRating } from "@/lib/ratings";
-import { TransferGuideMessage } from "@/config/transfer";
+import { dayLabel, hourLabel } from "@/lib/when";
 import { Offer, LeadStatus } from "@/types/commerce";
+import { THUMB_IMAGE } from "@/utils/imageUtils";
 import { Ionicons } from "@expo/vector-icons";
 import { Image as ExpoImage } from "expo-image";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { addDoc, arrayUnion, collection, deleteDoc, doc, getDoc, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, where } from "firebase/firestore";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Animated, FlatList, Keyboard, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, FlatList, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+
+type ChatMessage = { id: string; senderId: string; text: string; createdAt: any; kind?: string; guide?: TransferGuideMessage };
 
 export default function ChatWithUserScreen() {
   const { theme } = useTheme();
@@ -29,28 +38,23 @@ export default function ChatWithUserScreen() {
   const { uid, name: paramName, vehicleId, vehicleData: vehicleDataParam, conversationId: conversationIdParam } = useLocalSearchParams<{ uid: string; name?: string; vehicleId?: string; vehicleData?: string; conversationId?: string }>();
   const peerUid = typeof uid === "string" ? uid : "";
   const [loading, setLoading] = useState(true);
-  const [peerName, setPeerName] = useState<string>("");
-  const [peerInitials, setPeerInitials] = useState<string>("MC");
-  const [peerAvatarColor, setPeerAvatarColor] = useState<string>(theme.accent);
-  const [peerPhotoUrl, setPeerPhotoUrl] = useState<string | null>(null);
+  const [peer, setPeer] = useState<Person>(() => toPerson({ displayName: paramName }));
   const [peerPushToken, setPeerPushToken] = useState<string | null>(null);
   const [peerTrust, setPeerTrust] = useState<{ verified: boolean; rating: number | null; reviews: number }>({
     verified: false,
     rating: null,
     reviews: 0,
   });
-  const [messages, setMessages] = useState<{ id: string; senderId: string; text: string; createdAt: any }[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
-  const listRef = useRef<FlatList<any>>(null);
   const [convReadBy, setConvReadBy] = useState<string[]>([]);
-  const [convLastSenderId, setConvLastSenderId] = useState<string | null>(null);
   const [peerTypingAt, setPeerTypingAt] = useState<any>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const peerTypingClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [inputHeight, setInputHeight] = useState<number>(40);
-  const sendScale = useRef(new Animated.Value(1)).current;
+  const lastTypingWrite = useRef(0);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   // Alert State
   const [alertVisible, setAlertVisible] = useState(false);
@@ -63,14 +67,15 @@ export default function ChatWithUserScreen() {
   const [cancelDealConfirmVisible, setCancelDealConfirmVisible] = useState(false);
   const [markingAsSold, setMarkingAsSold] = useState(false);
   const [saleData, setSaleData] = useState<any>(null);
-  const [ratingScore, setRatingScore] = useState(0);
-  const [ratingComment, setRatingComment] = useState("");
   const [submittingRating, setSubmittingRating] = useState(false);
 
   const showAlert = (title: string, message: string, type: "success" | "error" | "info" | "warning" = "info") => {
     setAlertConfig({ title, message, type });
     setAlertVisible(true);
   };
+
+  // Nombre con el que me ve la otra persona: nunca el mail.
+  const myName = toPerson({ ...profile, displayName: (profile as any)?.displayName || user?.displayName }).name;
 
   const [activeVehicleData, setActiveVehicleData] = useState<any>(null);
   const [currentVehicleId, setCurrentVehicleId] = useState<string | null>(vehicleId || null);
@@ -117,6 +122,8 @@ export default function ChatWithUserScreen() {
           cover: cover || prev?.cover || "",
           sellerId: v.userId || prev?.sellerId || null,
         }));
+      } else {
+        setActiveVehicleData((prev: any) => (prev ? { ...prev, status: "deleted" } : prev));
       }
     });
 
@@ -148,7 +155,12 @@ export default function ChatWithUserScreen() {
     return { sellerId, buyerId, vehicleId: vid };
   };
 
-  const handleOfferAction = async (action: "accept" | "reject" | "withdraw", counterData?: { amount: number; currency: "ARS" | "USD"; note?: string }) => {
+  const postDealMessage = async (text: string, now: any) => {
+    await addDoc(collection(db, "conversations", convId, "messages"), { senderId: user!.uid, text, createdAt: now });
+    await updateDoc(doc(db, "conversations", convId), { lastMessage: text, lastSenderId: user!.uid, updatedAt: now, readBy: [user!.uid], deletedBy: [] });
+  };
+
+  const handleOfferAction = async (action: "accept" | "reject" | "withdraw" | "counter", counterData?: { amount: number; currency: "ARS" | "USD"; note?: string }) => {
     if (!activeOffer || !user?.uid) return;
     const isSeller = user.uid === activeOffer.sellerId;
     const now = serverTimestamp();
@@ -166,8 +178,7 @@ export default function ChatWithUserScreen() {
         dealPrice: acceptedAmount, dealCurrency: acceptedCurrency,
       }).catch(() => {});
       const msgText = `Oferta aceptada: ${acceptedCurrency} ${Number(acceptedAmount).toLocaleString("es-AR")}`;
-      await addDoc(collection(db, "conversations", convId, "messages"), { senderId: user.uid, text: msgText, createdAt: now });
-      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user.uid, updatedAt: now });
+      await postDealMessage(msgText, now);
       // Notify the other party
       const notifyUid = isSeller ? activeOffer.buyerId : activeOffer.sellerId;
       const notifType = isSeller ? "offer_accepted" : "counter_accepted";
@@ -189,13 +200,6 @@ export default function ChatWithUserScreen() {
       {
         const carModel = `${activeOffer.vehicleSnapshot?.brand ?? ""} ${activeOffer.vehicleSnapshot?.model ?? ""}`.trim();
         const amountText = `${acceptedCurrency} ${Number(acceptedAmount).toLocaleString("es-AR")}`;
-        sendNotificationEmail(notifType, {
-          recipientUid: notifyUid,
-          senderName: "MatchCars",
-          subject: notifType === "offer_accepted" ? `¡Tu oferta por ${carModel} fue aceptada!` : `¡Tu contraoferta por ${carModel} fue aceptada!`,
-          carModel,
-          amount: amountText,
-        }).catch(() => {});
         if (peerPushToken) {
           sendPushNotification(peerPushToken, "¡Acuerdo cerrado!", `Llegaron a un acuerdo por ${amountText} · ${carModel}`, { url: `matchcars://chat/${user.uid}${currentVehicleId ? `?vehicleId=${currentVehicleId}` : ""}` });
         }
@@ -204,8 +208,7 @@ export default function ChatWithUserScreen() {
       await updateDoc(offerRef, { status: "rejected", resolvedAt: now, updatedAt: now });
       await updateDoc(leadRef, { "offer.status": "rejected" }).catch(() => {});
       const msgText = isSeller ? "Oferta rechazada" : "Contraoferta rechazada";
-      await addDoc(collection(db, "conversations", convId, "messages"), { senderId: user.uid, text: msgText, createdAt: now });
-      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user.uid, updatedAt: now });
+      await postDealMessage(msgText, now);
     } else if (action === "withdraw") {
       await updateDoc(offerRef, { status: "withdrawn", updatedAt: now });
       await updateDoc(leadRef, {
@@ -226,14 +229,6 @@ export default function ChatWithUserScreen() {
             read: false,
             createdAt: now,
           }).catch(() => {});
-
-          const carModel = `${activeOffer.vehicleSnapshot?.brand ?? ""} ${activeOffer.vehicleSnapshot?.model ?? ""}`.trim();
-          sendNotificationEmail("deal_canceled", {
-            recipientUid: notifyUid,
-            senderName: "MatchCars",
-            subject: `El acuerdo por ${carModel} fue cancelado`,
-            carModel,
-          }).catch(() => {});
         }
         if (isSeller && activeOffer.vehicleId) {
           updateDoc(doc(db, "vehicles", activeOffer.vehicleId), {
@@ -252,8 +247,7 @@ export default function ChatWithUserScreen() {
         ...(counterData.note ? { "offer.counterNote": counterData.note } : {}),
       }).catch(() => {});
       const msgText = `Contraoferta: ${counterData.currency} ${Number(counterData.amount).toLocaleString("es-AR")}`;
-      await addDoc(collection(db, "conversations", convId, "messages"), { senderId: user.uid, text: msgText, createdAt: now });
-      await updateDoc(doc(db, "conversations", convId), { lastMessage: msgText, lastSenderId: user.uid, updatedAt: now });
+      await postDealMessage(msgText, now);
       // Notify buyer
       addDoc(collection(db, "users", activeOffer.buyerId, "offer_notifications"), {
         type: "counter_received",
@@ -271,18 +265,8 @@ export default function ChatWithUserScreen() {
       }).catch(() => {});
 
       {
-        const myName = (profile?.firstName && profile?.lastName)
-          ? `${profile.firstName} ${profile.lastName}`.trim()
-          : (profile?.firstName || user.displayName || (user.email?.split('@')[0] ?? "El vendedor"));
         const carModel = `${activeOffer.vehicleSnapshot?.brand ?? ""} ${activeOffer.vehicleSnapshot?.model ?? ""}`.trim();
         const amountText = `${counterData.currency} ${Number(counterData.amount).toLocaleString("es-AR")}`;
-        sendNotificationEmail("counter_received", {
-          recipientUid: activeOffer.buyerId,
-          senderName: myName,
-          subject: `Te hicieron una contraoferta por ${carModel}`,
-          carModel,
-          amount: amountText,
-        }).catch(() => {});
         if (peerPushToken) {
           sendPushNotification(peerPushToken, "Te hicieron una contraoferta", `${myName} contraofertó ${amountText} por ${carModel}`, { url: `matchcars://chat/${user.uid}${currentVehicleId ? `?vehicleId=${currentVehicleId}` : ""}` });
         }
@@ -320,23 +304,6 @@ export default function ChatWithUserScreen() {
       },
     } as any);
   };
-
-  const transferGuideButton = (
-    <TouchableOpacity
-      onPress={() => openTransferGuide()}
-      accessibilityRole="button"
-      style={{ flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: theme.card, borderWidth: 1.5, borderColor: "#F97316", borderRadius: 12, padding: 12, minHeight: 44 }}
-    >
-      <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "#FFF7ED", alignItems: "center", justifyContent: "center" }}>
-        <Ionicons name="document-text-outline" size={20} color="#EA580C" />
-      </View>
-      <View style={{ flex: 1 }}>
-        <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Cómo transferir el auto</Text>
-        <Text style={{ color: theme.secondaryText, fontSize: 12 }}>Online por RUNA, sin ir al Registro</Text>
-      </View>
-      <Ionicons name="chevron-forward" size={18} color="#EA580C" />
-    </TouchableOpacity>
-  );
 
   const handleMarkAsSold = async () => {
     if (!activeOffer?.vehicleId || !user?.uid || markingAsSold) return;
@@ -385,12 +352,6 @@ export default function ChatWithUserScreen() {
         }).catch(() => {});
 
         const carModel = `${activeOffer.vehicleSnapshot?.brand ?? ""} ${activeOffer.vehicleSnapshot?.model ?? ""}`.trim();
-        sendNotificationEmail("vehicle_sold", {
-          recipientUid: buyerId,
-          senderName: "MatchCars",
-          subject: `Confirmá la recepción de tu ${carModel}`,
-          carModel,
-        }).catch(() => {});
         if (peerPushToken) {
           sendPushNotification(peerPushToken, "Confirmá tu compra", `El vendedor marcó ${carModel} como entregado — confirmá que lo recibiste.`, { url: `matchcars://chat/${user.uid}${currentVehicleId ? `?vehicleId=${currentVehicleId}` : ""}` });
         }
@@ -418,7 +379,6 @@ export default function ChatWithUserScreen() {
       showAlert("¡Gracias!", "Venta confirmada. Ahora podés calificar al vendedor.", "success");
       if (sellerId) {
         const carModel = `${activeVehicleData?.brand ?? ""} ${activeVehicleData?.model ?? ""}`.trim();
-        sendNotificationEmail("vehicle_sold", { recipientUid: sellerId, senderName: "MatchCars", subject: `¡Venta confirmada! ${carModel}`, carModel }).catch(() => {});
         if (peerPushToken) {
           sendPushNotification(peerPushToken, "¡Venta confirmada!", `El comprador confirmó la recepción de ${carModel}.`, { url: `matchcars://chat/${user.uid}${currentVehicleId ? `?vehicleId=${currentVehicleId}` : ""}` });
         }
@@ -451,7 +411,6 @@ export default function ChatWithUserScreen() {
       showAlert("Listo", "Le avisamos al vendedor. El auto vuelve a estar disponible.", "info");
       if (sellerId) {
         const carModel = `${activeVehicleData?.brand ?? ""} ${activeVehicleData?.model ?? ""}`.trim();
-        sendNotificationEmail("deal_canceled", { recipientUid: sellerId, senderName: "MatchCars", subject: `${carModel}: el comprador indicó que no lo recibió`, carModel }).catch(() => {});
         if (peerPushToken) {
           sendPushNotification(peerPushToken, "La venta no se confirmó", `El comprador indicó que no recibió ${carModel} — volvió a estar disponible.`, { url: `matchcars://chat/${user.uid}${currentVehicleId ? `?vehicleId=${currentVehicleId}` : ""}` });
         }
@@ -499,10 +458,9 @@ export default function ChatWithUserScreen() {
               avatarColor: profile?.avatarColor,
             }
           : {
-              firstName: peerName,
-              lastName: undefined,
-              initials: peerInitials,
-              avatarColor: peerAvatarColor,
+              firstName: peer.name,
+              initials: peer.initials,
+              ...(peer.avatarColor ? { avatarColor: peer.avatarColor } : {}),
             };
       data.buyerSnapshot = buyerSnapshot;
       if (activeVehicleData) {
@@ -653,7 +611,7 @@ export default function ChatWithUserScreen() {
     return () => unsub();
   }, [currentVehicleId]);
 
-  const handleSubmitRating = async () => {
+  const handleSubmitRating = async (ratingScore: number, ratingComment: string) => {
     // Usa saleData (siempre tiene sellerId/buyerId, venga de una oferta
     // formal o de un cierre manual desde el portal) en vez de activeOffer,
     // que puede no existir en el segundo caso.
@@ -667,7 +625,7 @@ export default function ChatWithUserScreen() {
         // Vendedor califica al comprador — sin pantalla pública que lo
         // muestre todavía, se guarda tal cual en la venta.
         await updateDoc(doc(db, "sales", currentVehicleId), {
-          ratingBySeller: { score: ratingScore, comment: ratingComment.trim() || null, ratedAt: serverTimestamp(), ratedByUid: user.uid },
+          ratingBySeller: { score: ratingScore, comment: ratingComment || null, ratedAt: serverTimestamp(), ratedByUid: user.uid },
         });
       } else {
         // Comprador califica al vendedor — mismo camino que Perfil > Mis
@@ -679,16 +637,14 @@ export default function ChatWithUserScreen() {
           vehicleId: currentVehicleId,
           sellerId: saleData.sellerId,
           reviewerId: user.uid,
-          reviewerName: profile?.firstName || profile?.lastName ? `${profile?.firstName ?? ""} ${profile?.lastName ?? ""}`.trim() : user.displayName || user.email || "Anónimo",
+          reviewerName: myName,
           reviewerPhotoUrl: (profile as any)?.photoURL || user.photoURL || null,
           vehicleBrand: saleData.vehicleSnapshot?.brand ?? null,
           vehicleModel: saleData.vehicleSnapshot?.model ?? null,
           score: ratingScore,
-          comment: ratingComment.trim(),
+          comment: ratingComment,
         });
       }
-      setRatingScore(0);
-      setRatingComment("");
       showAlert("¡Gracias!", "Tu calificación fue enviada.", "success");
     } catch (err: any) {
       showAlert("Error", err?.message ?? "No se pudo enviar la calificación.", "error");
@@ -704,24 +660,17 @@ export default function ChatWithUserScreen() {
 
   const updateTyping = () => {
     if (!user?.uid || !peerUid || !convId) return;
-    const now = Date.now();
     const cRef = doc(db, "conversations", convId);
-    updateDoc(cRef, {
-      typing: {
-        [user.uid]: {
-          seconds: Math.floor(now / 1000),
-        },
-      },
-    }).catch(() => {});
+    // Una escritura cada 3 segundos, no una por tecla.
+    if (Date.now() - lastTypingWrite.current > 3000) {
+      lastTypingWrite.current = Date.now();
+      updateDoc(cRef, { [`typing.${user.uid}`]: { seconds: Math.floor(Date.now() / 1000) } }).catch(() => {});
+    }
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
     }
     typingTimeoutRef.current = setTimeout(() => {
-      updateDoc(cRef, {
-        typing: {
-          [user.uid]: null,
-        },
-      }).catch(() => {});
+      updateDoc(cRef, { [`typing.${user.uid}`]: null }).catch(() => {});
     }, 7000);
   };
 
@@ -732,7 +681,10 @@ export default function ChatWithUserScreen() {
       if (snap.exists()) {
         const d = snap.data() as any;
         setConvReadBy(Array.isArray(d.readBy) ? d.readBy : []);
-        setConvLastSenderId(typeof d.lastSenderId === "string" ? d.lastSenderId : null);
+        // Con el chat abierto, lo que llega ya se está leyendo.
+        if (d.lastSenderId && d.lastSenderId !== user.uid && !d.readBy?.includes(user.uid)) {
+          updateDoc(cRef, { readBy: arrayUnion(user.uid) }).catch(() => {});
+        }
         const typingObj = d.typing || {};
         const stamp = typingObj?.[peerUid] || null;
         setPeerTypingAt(stamp || null);
@@ -746,18 +698,9 @@ export default function ChatWithUserScreen() {
   }, [user?.uid, peerUid, convId]);
 
   useEffect(() => {
-    if (typeof paramName === "string" && paramName.trim()) {
-      setPeerName(paramName);
-    }
-  }, [paramName]);
-
-  useEffect(() => {
-    const showSubscription = Keyboard.addListener("keyboardDidShow", () => {
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 100);
-    });
-    return () => {
-      showSubscription.remove();
-    };
+    const show = Keyboard.addListener("keyboardDidShow", () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardOpen(false));
+    return () => { show.remove(); hide.remove(); };
   }, []);
 
   useEffect(() => {
@@ -783,40 +726,18 @@ export default function ChatWithUserScreen() {
       try {
         const pSnap = await getDoc(doc(db, "users", peerUid));
         const pd = pSnap.data() as any;
-        const name = pd?.firstName || pd?.lastName ? `${pd?.firstName ?? ""} ${pd?.lastName ?? ""}`.trim() : (pd?.displayName || pd?.email || "Usuario");
-        setPeerName(name);
+        if (pd) setPeer(toPerson(pd));
         setPeerPushToken(pd?.pushToken || null);
         setPeerTrust({
           verified: pd?.kycStatus === "verified",
           rating: typeof pd?.sellerRating === "number" && pd.sellerRating > 0 ? pd.sellerRating : null,
           reviews: Number(pd?.sellerReviewCount) || 0,
         });
-        let initials = String(pd?.initials || "");
-        if (!initials) {
-          const dn = String(pd?.displayName || "").trim();
-          if (dn) {
-            const parts = dn.split(/\s+/).filter(Boolean);
-            const first = parts[0]?.[0] ?? "";
-            const second = parts[1]?.[0] ?? "";
-            initials = (first + second) || (parts[0]?.slice(0, 2) ?? "");
-          } else {
-            const fi = String(pd?.firstName || "").trim()[0] ?? "";
-            const li = String(pd?.lastName || "").trim()[0] ?? "";
-            initials = (fi + li) || (String(pd?.email || "").slice(0, 2) || "MC");
-          }
-          initials = initials.toUpperCase();
-        }
-        setPeerInitials(initials);
-        setPeerAvatarColor(pd?.avatarColor || theme.accent);
-        setPeerPhotoUrl(pd?.photoURL || pd?.avatar || null);
-      } catch {
-        setPeerName("Usuario");
-        setPeerInitials("MC");
-        setPeerAvatarColor(theme.accent);
-        setPeerPhotoUrl(null);
+      } catch (e) {
+        logger.log("Error fetching peer", e);
       }
     })();
-  }, [peerUid, theme.accent]);
+  }, [peerUid]);
 
   useEffect(() => {
     if (!user?.uid || !peerUid || !convId) {
@@ -832,7 +753,6 @@ export default function ChatWithUserScreen() {
         
         const commonData: any = {
           members: [user.uid, peerUid],
-          updatedAt: serverTimestamp(),
         };
 
         if (vehicleId) {
@@ -895,14 +815,13 @@ export default function ChatWithUserScreen() {
             setLoading(false);
             return;
           }
-          const arr: { id: string; senderId: string; text: string; createdAt: any }[] = [];
+          const arr: ChatMessage[] = [];
           snap.forEach((d) => {
             const data = d.data() as any;
-            arr.push({ id: d.id, senderId: data.senderId, text: data.text, createdAt: data.createdAt });
+            arr.push({ id: d.id, senderId: data.senderId, text: data.text, createdAt: data.createdAt, kind: data.kind, guide: data.guide });
           });
           setMessages(arr);
           setLoading(false);
-          setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
         },
         () => setLoading(false)
       );
@@ -920,6 +839,7 @@ export default function ChatWithUserScreen() {
     }
 
     setSending(true);
+    setInput("");
     try {
       const cRef = doc(db, "conversations", convId);
       const cSnap = await getDoc(cRef);
@@ -945,34 +865,7 @@ export default function ChatWithUserScreen() {
       });
       await syncLeadOnMessage(text, createdAt);
 
-      // Send email notification
-      const myName = (profile?.firstName && profile?.lastName) 
-        ? `${profile.firstName} ${profile.lastName}`.trim()
-        : (profile?.firstName || user.displayName || (user.email?.split('@')[0] ?? "Usuario")).trim();
-      
-      let carModel = "";
-      // Try from local params
-      if (activeVehicleData) {
-        carModel = `${activeVehicleData.brand} ${activeVehicleData.model}`.trim();
-      } 
-      // Try from conversation doc if not in params
-      else if (cSnap.exists()) {
-        const d = cSnap.data() as any;
-        if (d?.vehicleData) {
-            carModel = `${d.vehicleData.brand} ${d.vehicleData.model}`.trim();
-        }
-      }
-
-      sendNotificationEmail("message", {
-        recipientUid: peerUid,
-        recipientName: peerName,
-        senderName: myName,
-        senderUid: user.uid,
-        subject: carModel ? `Consulta por ${carModel}` : `Nuevo mensaje de ${myName}`,
-        messagePreview: text.length > 50 ? text.slice(0, 50) + "..." : text,
-        carModel: carModel || undefined
-      });
-
+      // El mail lo manda el servidor (functions/src/eventMails.ts); acá solo el push.
       if (peerPushToken) {
         logger.log("Sending push notification to:", peerPushToken);
         sendPushNotification(
@@ -985,16 +878,12 @@ export default function ChatWithUserScreen() {
         logger.log("No peer push token found for user:", peerUid);
       }
 
-      setInput("");
-    } catch (e: any) {
-      showAlert("No se pudo enviar", String(e?.message || "Revisá tu conexión o intentá nuevamente."), "error");
+    } catch (e) {
+      console.error("[chat send]", e);
+      setInput((prev) => prev || text);
+      showAlert("No se pudo enviar", "Revisá tu conexión y probá de nuevo.", "error");
     }
     setSending(false);
-  };
-
-  const handleBlockUser = () => {
-    if (!user?.uid || !peerUid) return;
-    setBlockConfirmVisible(true);
   };
 
   const confirmBlockUser = async () => {
@@ -1005,625 +894,253 @@ export default function ChatWithUserScreen() {
       if (isBlocked) {
         await deleteDoc(blockedRef);
         setIsBlocked(false);
-        showAlert("Desbloqueado", `${peerName || "Usuario"} fue desbloqueado.`, "success");
+        showAlert("Desbloqueado", `${peer.name} fue desbloqueado.`, "success");
       } else {
         await setDoc(blockedRef, { blockedAt: serverTimestamp(), uid: peerUid });
         setIsBlocked(true);
-        showAlert("Bloqueado", `${peerName || "Usuario"} fue bloqueado. Ya no podrás intercambiar mensajes.`, "success");
+        showAlert("Bloqueado", `${peer.name} fue bloqueado. Ya no se pueden escribir.`, "success");
       }
     } catch {
       showAlert("Error", "No se pudo completar la acción.", "error");
     }
   };
 
-  if (!user) {
-    return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-        <Header />
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16 }}>
-          <Text style={{ color: theme.text, fontSize: 16, textAlign: "center" }}>Para chatear, iniciá sesión o registrate.</Text>
-          <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
-            <TouchableOpacity onPress={() => router.push("/login")} style={{ backgroundColor: theme.buttonBackground, borderRadius: 999, paddingVertical: 10, paddingHorizontal: 16 }}>
-              <Text style={{ color: theme.buttonText, fontWeight: "700" }}>Iniciar sesión</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => router.push("/register")} style={{ backgroundColor: theme.accent, borderRadius: 999, paddingVertical: 10, paddingHorizontal: 16 }}>
-              <Text style={{ color: theme.buttonText, fontWeight: "700" }}>Registrarme</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </SafeAreaView>
-    );
-  }
+  const me = user?.uid ?? "";
+  const sale = ourSale(saleData, me, peerUid);
+  const carStatus: string | undefined = activeVehicleData?.status;
+  const stage = dealStage(activeOffer, carStatus, saleData, me, peerUid);
+  const sellerId: string | undefined = sale?.sellerId ?? activeOffer?.sellerId ?? activeVehicleData?.sellerId;
+  const role: DealRole = me === sellerId ? "seller" : "buyer";
+  const carGone = carStatus === "sold" || carStatus === "deleted";
+  const carName = activeVehicleData ? `${activeVehicleData.brand ?? ""} ${activeVehicleData.model ?? ""}`.trim() : "";
+  const carId = currentVehicleId || activeVehicleData?.id;
+  const typing = !!peerTypingAt?.seconds && Date.now() - peerTypingAt.seconds * 1000 < 5000;
+  const reversed = useMemo(() => [...messages].reverse(), [messages]);
+  const canSend = !!input.trim() && !sending && !loading;
 
-  if (Platform.OS === 'web') {
+  if (!user || Platform.OS === "web") {
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
         <WebContainer>
-          <Header title={peerName || "Chat"} showBack />
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-              <Ionicons name="chatbubbles-outline" size={64} color={theme.textMuted} style={{ marginBottom: 20 }} />
-              <Text style={{ color: theme.text, fontSize: 18, fontWeight: 'bold', marginBottom: 10, textAlign: 'center' }}>
-                  Chat disponible en la App
-              </Text>
-              <Text style={{ color: theme.textMuted, fontSize: 14, marginBottom: 30, textAlign: 'center', maxWidth: 400 }}>
-                  Para chatear con {peerName || "el vendedor"}, por favor descargá nuestra aplicación móvil.
-              </Text>
-              <View style={{ width: '100%', maxWidth: 400 }}>
-                <DownloadAppBanner message="Descargá la App para chatear" />
-              </View>
-          </View>
+          <Header title={user ? peer.name : "Mensajes"} showBack hideRightOptions />
+          {!user ? (
+            <LoginPrompt icon="chatbubbles-outline" title="Hablá directo con el vendedor" text="Entrá a tu cuenta para escribirle y hacerle una oferta." />
+          ) : (
+            <EmptyState icon="chatbubbles-outline" title="El chat está en la app" text={`Descargala para hablar con ${peer.name}.`}>
+              <DownloadAppBanner message="Descargá la App para chatear" />
+            </EmptyState>
+          )}
         </WebContainer>
       </SafeAreaView>
     );
   }
 
-  return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <KeyboardAvoidingView 
-        style={{ flex: 1 }} 
-        behavior={Platform.OS === "ios" ? "padding" : "height"} 
-        keyboardVerticalOffset={0}
-      >
-        <CustomAlert
-          visible={alertVisible}
-          title={alertConfig.title}
-          message={alertConfig.message}
-          type={alertConfig.type}
-          onClose={() => setAlertVisible(false)}
-        />
-        <CustomAlert
-          visible={blockConfirmVisible}
-          title={isBlocked ? "Desbloquear usuario" : "Bloquear usuario"}
-          message={isBlocked
-            ? `¿Querés desbloquear a ${peerName || "este usuario"}? Podrás volver a intercambiar mensajes.`
-            : `¿Querés bloquear a ${peerName || "este usuario"}? No podrás enviarle ni recibir mensajes de su parte.`}
-          type="info"
-          showCancel
-          confirmText={isBlocked ? "Desbloquear" : "Bloquear"}
-          cancelText="Cancelar"
-          onClose={confirmBlockUser}
-          onCancel={() => setBlockConfirmVisible(false)}
-        />
-        <CustomAlert
-          visible={cancelDealConfirmVisible}
-          title="Cancelar acuerdo"
-          message="¿Estás seguro de que querés cancelar el acuerdo? La oferta quedará anulada y podrás volver a negociar."
-          type="warning"
-          showCancel
-          confirmText="Sí, cancelar"
-          cancelText="Volver"
-          onClose={() => { setCancelDealConfirmVisible(false); handleOfferAction("withdraw"); }}
-          onCancel={() => setCancelDealConfirmVisible(false)}
-        />
-        <Header
-          showBack
-          rightContent={
-            <TouchableOpacity onPress={handleBlockUser} style={{ padding: 8 }}>
-              <Ionicons
-                name={isBlocked ? "lock-closed-outline" : "person-remove-outline"}
-                size={22}
-                color={isBlocked ? theme.accent : theme.textMuted}
-              />
-            </TouchableOpacity>
-          }
-          customTitle={
-            <TouchableOpacity 
-              onPress={() => router.push(`/user-profile/${peerUid}` as any)}
-              style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}
-            >
-              <View
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
-                  backgroundColor: peerAvatarColor,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  overflow: "hidden",
-                }}
-              >
-                {peerPhotoUrl ? (
-                  <ExpoImage source={{ uri: peerPhotoUrl }} style={{ width: 36, height: 36, borderRadius: 18 }} contentFit="cover" />
-                ) : (
-                  <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 14 }}>
-                    {peerInitials}
-                  </Text>
-                )}
-              </View>
-              <View style={{ flex: 1, justifyContent: "center" }}>
-                <Text
-                  style={{ color: theme.text, fontSize: 16, fontWeight: "700" }}
-                  numberOfLines={1}
-                >
-                  {peerName || "Chat"}
-                </Text>
-                {peerTypingAt?.seconds && (Date.now() - peerTypingAt.seconds * 1000) < 5000 ? (
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                    Escribiendo…
-                  </Text>
-                ) : peerTrust.verified || peerTrust.rating ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    {peerTrust.verified && (
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                        <Ionicons name="shield-checkmark" size={10} color="#10B981" />
-                        <Text style={{ color: "#10B981", fontSize: 10, fontWeight: "700" }}>Verificado</Text>
-                      </View>
-                    )}
-                    {peerTrust.rating != null && (
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                        <Ionicons name="star" size={10} color="#F59E0B" />
-                        <Text style={{ color: theme.textMuted, fontSize: 10 }}>
-                          {peerTrust.rating.toFixed(1)}{peerTrust.reviews > 0 ? ` (${peerTrust.reviews})` : ""}
-                        </Text>
-                      </View>
-                    )}
-                    <Text style={{ color: theme.textMuted, fontSize: 10 }}>· Ver perfil</Text>
-                  </View>
-                ) : (
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                    Ver perfil
-                  </Text>
-                )}
-              </View>
-            </TouchableOpacity>
-          }
-        />
-        {activeVehicleData && (
-          <TouchableOpacity 
-            onPress={() => router.push(`/car/${activeVehicleData.id || currentVehicleId}` as any)}
-            activeOpacity={0.8}
-            style={{ flexDirection: "row", alignItems: "center", backgroundColor: theme.card, padding: 10, marginHorizontal: 16, marginTop: 10, borderRadius: 12, gap: 12, borderWidth: 1, borderColor: theme.badgeBorder }}
+  const openCar = () => router.push(`/car/${carId}` as any);
+  const openProfile = () => router.push(`/user-profile/${peerUid}` as any);
+  const goBack = () => (router.canGoBack() ? router.back() : router.replace("/(tabs)/messages"));
+
+  // Para arrancar la charla: se muestran hasta que mandás tu primer mensaje.
+  const starters = loading || input || !sellerId || carGone || messages.some((m) => m.senderId === me)
+    ? []
+    : role === "seller"
+    ? messages.length > 0 ? ["Sí, sigue disponible", "¿Cuándo querés verlo?"] : []
+    : ["¿Sigue disponible?", "¿Se puede ver hoy?", "¿Aceptás permuta?", "¿Aceptás financiación?"];
+
+  const renderMessage = ({ item, index }: { item: ChatMessage; index: number }) => {
+    const mine = item.senderId === me;
+    const older = reversed[index + 1];
+    const day = dayLabel(item.createdAt);
+    const newDay = !!day && (!older || dayLabel(older.createdAt) !== day);
+    const sameSender = !newDay && older?.senderId === item.senderId;
+    const seen = convReadBy.includes(peerUid);
+    return (
+      <View style={{ paddingTop: sameSender ? 4 : 12 }}>
+        {newDay && <Text style={{ alignSelf: "center", marginTop: 4, marginBottom: 14, color: theme.textMuted, fontSize: 13, fontWeight: "600" }}>{day}</Text>}
+        {item.kind === "transfer_guide" && item.guide ? (
+          <Pressable
+            onPress={() => openTransferGuide(item.guide)}
+            accessibilityRole="button"
+            style={({ pressed }) => ({ ...cardElevation, alignSelf: mine ? "flex-end" : "flex-start", width: "82%", minHeight: 64, flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 20, backgroundColor: theme.card, opacity: pressed ? 0.8 : 1 })}
           >
-            {activeVehicleData.cover ? (
-              <ExpoImage
-                source={{ uri: cdnImage(activeVehicleData.cover, THUMB_IMAGE) }}
-                style={{ width: 52, height: 52, borderRadius: 8, backgroundColor: theme.background }}
-                contentFit="cover"
-                transition={200}
-              />
-            ) : (
-              <View style={{ width: 52, height: 52, borderRadius: 8, backgroundColor: theme.background, alignItems: "center", justifyContent: "center" }}>
-                <Ionicons name="car-sport-outline" size={24} color={theme.textMuted} />
-              </View>
-            )}
+            <Ionicons name="document-text-outline" size={26} color={theme.accent} />
             <View style={{ flex: 1 }}>
-              <Text style={{ color: theme.text, fontWeight: "700", fontSize: 15 }} numberOfLines={1}>
-                {activeVehicleData.brand} {activeVehicleData.model} {activeVehicleData.year}
-              </Text>
-              <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 13, marginTop: 2 }}>
-                {activeVehicleData.currency} {Number(activeVehicleData.price).toLocaleString("es-AR")}
+              <Text style={{ color: theme.title, fontSize: 16, fontWeight: "800", letterSpacing: -0.3 }}>Guía para transferir el auto</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 14 }}>{mine ? "La mandaste vos" : "Pasos, costos y qué hace cada uno"}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+          </Pressable>
+        ) : (
+          <View style={{ alignSelf: mine ? "flex-end" : "flex-start", maxWidth: "80%", paddingHorizontal: 15, paddingTop: 10, paddingBottom: 8, borderRadius: 20, borderBottomRightRadius: mine ? 5 : 20, borderBottomLeftRadius: mine ? 20 : 5, backgroundColor: mine ? theme.ink : theme.card }}>
+            <Text selectable style={{ color: mine ? "#FFFFFF" : theme.text, fontSize: 16, lineHeight: 22, fontWeight: "500" }}>{item.text}</Text>
+            <View style={{ flexDirection: "row", alignSelf: "flex-end", alignItems: "center", gap: 4 }}>
+              <Text style={{ color: mine ? "#D1D5DB" : theme.textMuted, fontSize: 12 }}>{hourLabel(item.createdAt)}</Text>
+              {item.id === lastSentMessageId && (
+                <Ionicons accessibilityLabel={seen ? "Leído" : "Enviado"} name={seen ? "checkmark-done" : "checkmark"} size={15} color={seen ? "#FB923C" : "#D1D5DB"} />
+              )}
+            </View>
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.card }}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 4, paddingRight: 6, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: theme.border }}>
+          <Pressable onPress={goBack} accessibilityRole="button" accessibilityLabel="Volver" style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+            <Ionicons name="chevron-back" size={26} color={theme.text} />
+          </Pressable>
+          <Pressable onPress={openProfile} accessibilityRole="button" accessibilityLabel={`Ver el perfil de ${peer.name}`} style={({ pressed }) => ({ flex: 1, minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, opacity: pressed ? 0.7 : 1 })}>
+            <Avatar person={peer} size={42} />
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.title, fontSize: 17, fontWeight: "800", letterSpacing: -0.4 }}>{peer.name}</Text>
+                {peerTrust.verified && <Ionicons accessibilityLabel="Identidad verificada" name="shield-checkmark" size={16} color={theme.price} />}
+              </View>
+              <Text numberOfLines={1} style={{ color: typing ? theme.accent : theme.textMuted, fontSize: 13, fontWeight: "500" }}>
+                {typing ? "Escribiendo…" : peerTrust.rating != null ? `★ ${peerTrust.rating.toFixed(1).replace(".", ",")}${peerTrust.reviews > 0 ? ` (${peerTrust.reviews})` : ""} · Ver perfil` : "Ver perfil"}
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={20} color={theme.textMuted} />
-          </TouchableOpacity>
-        )}
-        {activeVehicleData && (activeVehicleData.status === "sold" || activeVehicleData.status === "deleted") && (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 8,
-              backgroundColor: theme.error + "15",
-              borderColor: theme.error + "44",
-              borderWidth: 1,
-              borderRadius: 10,
-              padding: 10,
-              marginHorizontal: 16,
-              marginTop: 8,
-            }}
+          </Pressable>
+          <Pressable onPress={() => setBlockConfirmVisible(true)} accessibilityRole="button" accessibilityLabel={isBlocked ? "Desbloquear a esta persona" : "Bloquear a esta persona"} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+            <Ionicons name={isBlocked ? "lock-closed" : "ban-outline"} size={21} color={isBlocked ? theme.accent : theme.textMuted} />
+          </Pressable>
+        </View>
+
+        {!!carName && !(keyboardOpen && stage) && (
+          <Pressable
+            onPress={openCar}
+            disabled={!carId || carStatus === "deleted"}
+            accessibilityRole="button"
+            accessibilityLabel={`Ver el ${carName}`}
+            style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: theme.border, opacity: pressed ? 0.7 : 1 })}
           >
-            <Ionicons name="alert-circle" size={18} color={theme.error} />
-            <Text style={{ color: theme.error, fontSize: 12, fontWeight: "600", flex: 1 }}>
-              {activeVehicleData.status === "sold"
-                ? "Este auto ya fue vendido — cualquier oferta nueva no va a poder concretarse."
-                : "Esta publicación fue eliminada — cualquier oferta nueva no va a poder concretarse."}
-            </Text>
-          </View>
-        )}
-        {/* Active offer card */}
-        {activeOffer && (
-          <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
-            <OfferCard
-              offer={activeOffer}
-              viewerRole={user?.uid === activeOffer.sellerId ? "seller" : "buyer"}
-              onAccept={() => handleOfferAction("accept")}
-              onReject={() => handleOfferAction("reject")}
-              onCounter={(amount, currency, note) => handleOfferAction("counter" as any, { amount, currency, note })}
-              onWithdraw={() => handleOfferAction("withdraw")}
-            />
-            {activeOffer.status === "accepted" && ((activeOffer as any).vehicleSold || activeVehicleData?.status === "sold") && (() => {
-              const isSeller = user?.uid === activeOffer.sellerId;
-              const myRating = isSeller ? saleData?.ratingBySeller : saleData?.ratingByBuyer;
-              const theirRating = isSeller ? saleData?.ratingByBuyer : saleData?.ratingBySeller;
-              return (
-                <View style={{ marginTop: 8, backgroundColor: "#10B98115", borderRadius: 12, padding: 14, borderWidth: 1, borderColor: "#10B98144" }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 10 }}>
-                    <Ionicons name="checkmark-circle" size={24} color="#10B981" />
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: "#10B981", fontWeight: "800", fontSize: 14 }}>¡Vehículo vendido!</Text>
-                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>La venta fue registrada exitosamente.</Text>
-                    </View>
-                  </View>
-                  {/* Calificación */}
-                  {!myRating ? (
-                    <View style={{ borderTopWidth: 1, borderTopColor: theme.border ?? "#E5E7EB", paddingTop: 10 }}>
-                      <Text style={{ color: theme.text, fontWeight: "700", fontSize: 13, marginBottom: 6 }}>
-                        {isSeller ? "Calificá al comprador" : "Calificá al vendedor"}
-                      </Text>
-                      <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
-                        {[1, 2, 3, 4, 5].map(star => (
-                          <TouchableOpacity key={star} onPress={() => setRatingScore(star)}>
-                            <Ionicons
-                              name={star <= ratingScore ? "star" : "star-outline"}
-                              size={30}
-                              color="#F59E0B"
-                            />
-                          </TouchableOpacity>
-                        ))}
-                      </View>
-                      {ratingScore > 0 && (
-                        <>
-                          <TextInput
-                            value={ratingComment}
-                            onChangeText={setRatingComment}
-                            placeholder="Comentario opcional..."
-                            placeholderTextColor={theme.textMuted}
-                            multiline
-                            style={{ backgroundColor: theme.inputBackground, color: theme.text, padding: 10, borderRadius: 8, fontSize: 13, marginBottom: 8, minHeight: 50, textAlignVertical: "top" }}
-                          />
-                          <TouchableOpacity
-                            onPress={handleSubmitRating}
-                            disabled={submittingRating}
-                            style={{ backgroundColor: "#F59E0B", borderRadius: 8, paddingVertical: 9, alignItems: "center", opacity: submittingRating ? 0.7 : 1 }}
-                          >
-                            <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>
-                              {submittingRating ? "Enviando..." : "Enviar calificación"}
-                            </Text>
-                          </TouchableOpacity>
-                        </>
-                      )}
-                    </View>
-                  ) : (
-                    <View style={{ borderTopWidth: 1, borderTopColor: theme.border ?? "#E5E7EB", paddingTop: 10, flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <View style={{ flexDirection: "row", gap: 2 }}>
-                        {[1, 2, 3, 4, 5].map(s => (
-                          <Ionicons key={s} name={s <= myRating.score ? "star" : "star-outline"} size={16} color="#F59E0B" />
-                        ))}
-                      </View>
-                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>Tu calificación enviada</Text>
-                      {!theirRating && (
-                        <Text style={{ color: theme.textMuted, fontSize: 11, marginLeft: 4 }}>· Pendiente de la otra parte</Text>
-                      )}
-                    </View>
-                  )}
-                </View>
-              );
-            })()}
-            {activeOffer.status === "accepted" && !(activeOffer as any).vehicleSold && activeVehicleData?.status !== "sold" && user?.uid === activeOffer.sellerId && (
-              <View style={{ marginTop: 8, backgroundColor: "#10B98115", borderRadius: 12, padding: 14, borderWidth: 1, borderColor: "#10B98144" }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 10 }}>
-                  <Ionicons name="checkmark-circle" size={28} color="#10B981" />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: "#10B981", fontWeight: "700", fontSize: 14 }}>¡Precio acordado!</Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>¿Querés marcar el auto como vendido?</Text>
-                  </View>
-                </View>
-                <View style={{ marginBottom: 10 }}>{transferGuideButton}</View>
-                <View style={{ flexDirection: "row", gap: 8 }}>
-                  <TouchableOpacity
-                    onPress={() => setCancelDealConfirmVisible(true)}
-                    style={{ flex: 1, borderRadius: 8, paddingVertical: 9, alignItems: "center", borderWidth: 1, borderColor: "#EF4444" }}
-                  >
-                    <Text style={{ color: "#EF4444", fontWeight: "600", fontSize: 13 }}>Cancelar acuerdo</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={handleMarkAsSold}
-                    disabled={markingAsSold}
-                    style={{ flex: 2, backgroundColor: "#10B981", borderRadius: 8, paddingVertical: 9, alignItems: "center", opacity: markingAsSold ? 0.6 : 1 }}
-                  >
-                    <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>
-                      {markingAsSold ? "Registrando..." : "Marcar vendido"}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
-            {activeOffer.status === "accepted" && !(activeOffer as any).vehicleSold && activeVehicleData?.status !== "sold" && user?.uid === activeOffer.buyerId && (
-              <View style={{ marginTop: 8, backgroundColor: "#6366F115", borderRadius: 12, padding: 14, borderWidth: 1, borderColor: "#6366F144" }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 10 }}>
-                  <Ionicons name="checkmark-circle" size={26} color="#6366F1" />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: "#6366F1", fontWeight: "700", fontSize: 14 }}>¡Oferta aceptada!</Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>Esperando que el vendedor confirme la venta.</Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => setCancelDealConfirmVisible(true)}
-                    style={{ borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1, borderColor: "#EF4444" }}
-                  >
-                    <Text style={{ color: "#EF4444", fontWeight: "600", fontSize: 12 }}>Cancelar</Text>
-                  </TouchableOpacity>
-                </View>
-                {transferGuideButton}
-              </View>
-            )}
-          </View>
-        )}
-        {/* Confirmación de entrega — independiente de que haya oferta formal:
-            un cierre manual (portal, sin oferta) también deja el auto en
-            "reserved" y necesita este mismo panel del lado del comprador. */}
-        {activeVehicleData?.status === "reserved" && saleData?.confirmedByBuyer === null && (() => {
-          const isSeller = user?.uid === activeVehicleData?.sellerId;
-          return (
-            <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
-              <View style={{ backgroundColor: "#F59E0B15", borderRadius: 12, padding: 14, borderWidth: 1, borderColor: "#F59E0B44" }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                  <Ionicons name="time-outline" size={24} color="#F59E0B" />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: "#F59E0B", fontWeight: "800", fontSize: 14 }}>
-                      {isSeller ? "Esperando confirmación del comprador" : "¿Recibiste tu auto?"}
-                    </Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                      {isSeller
-                        ? "Le avisamos — la venta se cierra cuando confirme."
-                        : "El vendedor marcó esta venta como entregada. Confirmá para calificarlo."}
-                    </Text>
-                  </View>
-                </View>
-                {!isSeller && (
-                  <View style={{ flexDirection: "row", gap: 8, marginTop: 10 }}>
-                    <TouchableOpacity
-                      disabled={confirmingReceipt}
-                      onPress={handleConfirmReceived}
-                      style={{ flex: 1, borderRadius: 8, paddingVertical: 9, alignItems: "center", backgroundColor: "#10B981", opacity: confirmingReceipt ? 0.7 : 1 }}
-                    >
-                      <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>Confirmé que lo recibí</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      disabled={confirmingReceipt}
-                      onPress={handleDenyReceived}
-                      style={{ flex: 1, borderRadius: 8, paddingVertical: 9, alignItems: "center", borderWidth: 1, borderColor: "#EF4444", opacity: confirmingReceipt ? 0.7 : 1 }}
-                    >
-                      <Text style={{ color: "#EF4444", fontWeight: "700", fontSize: 13 }}>No lo recibí</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-              </View>
+            <View style={{ width: 60, height: 46, borderRadius: 11, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: theme.inputBackground, opacity: carGone ? 0.55 : 1 }}>
+              {activeVehicleData.cover
+                ? <ExpoImage source={{ uri: cdnImage(activeVehicleData.cover, THUMB_IMAGE) }} style={{ width: "100%", height: "100%" }} contentFit="cover" />
+                : <Ionicons name="car-sport-outline" size={22} color={theme.textMuted} />}
             </View>
-          );
-        })()}
-        {/* Calificación tras confirmar — igual criterio que el panel de arriba,
-            pero sin depender de que haya offer: sigue a saleData directamente. */}
-        {!activeOffer && saleData?.confirmedByBuyer === true && (() => {
-          const isSeller = user?.uid === saleData?.sellerId;
-          const myRating = isSeller ? saleData?.ratingBySeller : saleData?.ratingByBuyer;
-          if (myRating) return null;
-          return (
-            <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
-              <View style={{ backgroundColor: "#10B98115", borderRadius: 12, padding: 14, borderWidth: 1, borderColor: "#10B98144" }}>
-                <Text style={{ color: theme.text, fontWeight: "700", fontSize: 13, marginBottom: 6 }}>
-                  {isSeller ? "Calificá al comprador" : "Calificá al vendedor"}
-                </Text>
-                <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
-                  {[1, 2, 3, 4, 5].map(star => (
-                    <TouchableOpacity key={star} onPress={() => setRatingScore(star)}>
-                      <Ionicons name={star <= ratingScore ? "star" : "star-outline"} size={30} color="#F59E0B" />
-                    </TouchableOpacity>
-                  ))}
-                </View>
-                <TextInput
-                  value={ratingComment}
-                  onChangeText={setRatingComment}
-                  placeholder="Comentario (opcional)"
-                  placeholderTextColor={theme.textMuted}
-                  style={{ borderWidth: 1, borderColor: theme.badgeBorder, borderRadius: 8, padding: 8, color: theme.text, fontSize: 13, marginBottom: 8, minHeight: 40 }}
-                  multiline
-                />
-                <TouchableOpacity
-                  onPress={handleSubmitRating}
-                  disabled={!ratingScore || submittingRating}
-                  style={{ backgroundColor: "#F59E0B", borderRadius: 8, paddingVertical: 9, alignItems: "center", opacity: submittingRating || !ratingScore ? 0.7 : 1 }}
-                >
-                  <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>
-                    {submittingRating ? "Enviando..." : "Enviar calificación"}
-                  </Text>
-                </TouchableOpacity>
-              </View>
+            <View style={{ flex: 1 }}>
+              <Text numberOfLines={1} style={{ color: theme.text, fontSize: 15, fontWeight: "700" }}>{carName}{activeVehicleData.year ? ` ${activeVehicleData.year}` : ""}</Text>
+              <Text numberOfLines={1} style={{ color: carGone ? theme.error : theme.price, fontSize: 15, fontWeight: "800" }}>
+                {carStatus === "deleted" ? "La publicación se eliminó" : carStatus === "sold" ? "Ya se vendió" : `${money(activeVehicleData.price, activeVehicleData.currency)}${carStatus === "reserved" ? " · Reservado" : ""}`}
+              </Text>
             </View>
-          );
-        })()}
-        <View style={{ flex: 1, paddingHorizontal: 16 }}>
+            {carStatus !== "deleted" && <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />}
+          </Pressable>
+        )}
+
+        {stage && (
+          <DealPanel
+            stage={stage}
+            role={role}
+            offer={activeOffer}
+            sale={sale}
+            locked={carGone}
+            keyboardOpen={keyboardOpen}
+            busy={markingAsSold || confirmingReceipt || submittingRating}
+            onAccept={() => handleOfferAction("accept")}
+            onReject={() => handleOfferAction("reject")}
+            onWithdraw={() => handleOfferAction("withdraw")}
+            onCounter={(amount, currency, note) => handleOfferAction("counter", { amount, currency, note })}
+            onCancelDeal={() => setCancelDealConfirmVisible(true)}
+            onDelivered={handleMarkAsSold}
+            onReceived={handleConfirmReceived}
+            onNotReceived={handleDenyReceived}
+            onRate={handleSubmitRating}
+            onGuide={() => openTransferGuide()}
+          />
+        )}
+
+        <View style={{ flex: 1, backgroundColor: theme.background }}>
           {loading ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-              <ActivityIndicator color={theme.accent} />
-            </View>
+            <ActivityIndicator color={theme.accent} style={{ flex: 1 }} />
+          ) : messages.length === 0 ? (
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1 }}>
+              <EmptyState icon="chatbubbles-outline" title="Rompé el hielo" text={carName && role === "buyer" ? `Preguntale lo que quieras sobre el ${carName}.` : `Mandale el primer mensaje a ${peer.name}.`} />
+            </ScrollView>
           ) : (
             <FlatList
-              ref={listRef}
-              data={messages}
+              data={reversed}
+              inverted
               keyExtractor={(item) => item.id}
-              renderItem={({ item }) => {
-                const time = item.createdAt ? (item.createdAt.toDate ? item.createdAt.toDate() : new Date(item.createdAt.seconds * 1000)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "";
-                const isLastSent = item.id === lastSentMessageId;
-                const peerHasRead = convReadBy.includes(peerUid);
-                if (item.kind === "transfer_guide" && item.guide) {
-                  const mine = item.senderId === user.uid;
-                  return (
-                    <View style={{ alignItems: mine ? "flex-end" : "flex-start", paddingVertical: 4 }}>
-                      <View style={{ width: "80%", backgroundColor: theme.card, borderRadius: 16, borderWidth: 1.5, borderColor: "#F97316", padding: 12, gap: 10 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                          <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: "#FFF7ED", alignItems: "center", justifyContent: "center" }}>
-                            <Ionicons name="document-text-outline" size={20} color="#EA580C" />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ color: theme.text, fontWeight: "700", fontSize: 14 }}>Guía para transferir el auto</Text>
-                            <Text style={{ color: theme.secondaryText, fontSize: 12 }}>{mine ? "La mandaste vos" : "Pasos, costos y qué hace cada uno"}</Text>
-                          </View>
-                        </View>
-                        <TouchableOpacity
-                          onPress={() => openTransferGuide(item.guide as TransferGuideMessage)}
-                          style={{ minHeight: 40, borderRadius: 10, backgroundColor: "#F97316", alignItems: "center", justifyContent: "center" }}
-                        >
-                          <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 13 }}>Ver guía</Text>
-                        </TouchableOpacity>
-                        <Text style={{ color: theme.textMuted, fontSize: 10, alignSelf: "flex-end" }}>{time}</Text>
-                      </View>
-                    </View>
-                  );
-                }
-                return item.senderId === user.uid ? (
-                  <View style={{ alignItems: "flex-end", paddingVertical: 4 }}>
-                    <View style={{ maxWidth: "80%", backgroundColor: theme.accent, padding: 12, borderRadius: 16, borderBottomRightRadius: 2 }}>
-                      <Text style={{ color: theme.buttonText, fontSize: 16 }}>{item.text}</Text>
-                      <View style={{ flexDirection: "row", alignItems: "center", alignSelf: "flex-end", marginTop: 4, gap: 3 }}>
-                        <Text style={{ color: "rgba(255,255,255,0.7)", fontSize: 10 }}>{time}</Text>
-                        <Ionicons
-                          name={isLastSent && peerHasRead ? "checkmark-done" : "checkmark"}
-                          size={14}
-                          color={isLastSent && peerHasRead ? "rgba(255,255,255,1)" : "rgba(255,255,255,0.55)"}
-                        />
-                      </View>
-                    </View>
-                  </View>
-                ) : (
-                  <View style={{ alignItems: "flex-start", paddingVertical: 4 }}>
-                    <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
-                      <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: peerAvatarColor, alignItems: "center", justifyContent: "center", marginBottom: 4, overflow: "hidden" }}>
-                        {peerPhotoUrl ? (
-                          <ExpoImage source={{ uri: peerPhotoUrl }} style={{ width: 32, height: 32, borderRadius: 16 }} contentFit="cover" />
-                        ) : (
-                          <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 12 }}>{peerInitials}</Text>
-                        )}
-                      </View>
-                      <View style={{ maxWidth: "75%", backgroundColor: theme.card, padding: 12, borderRadius: 16, borderBottomLeftRadius: 2 }}>
-                        <Text style={{ color: theme.text, fontSize: 16 }}>{item.text}</Text>
-                        <Text style={{ color: theme.textMuted, fontSize: 10, alignSelf: "flex-end", marginTop: 4 }}>{time}</Text>
-                      </View>
-                    </View>
-                  </View>
-                );
-              }}
-              contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 4, flexGrow: 1 }}
-              onContentSizeChange={() => setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50)}
-              ListEmptyComponent={
-                <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 32 }}>
-                  <Ionicons name="chatbubbles-outline" size={56} color={theme.textMuted} />
-                  <Text style={{ color: theme.textMuted, fontSize: 15, marginTop: 14, textAlign: "center", lineHeight: 22 }}>
-                    {activeVehicleData
-                      ? `Consultá al vendedor sobre el ${activeVehicleData.brand} ${activeVehicleData.model}`
-                      : `Escribí tu primer mensaje a ${peerName || "este usuario"}`}
-                  </Text>
-                </View>
-              }
+              renderItem={renderMessage}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 12 }}
             />
           )}
-        </View>
-        <View style={{ paddingHorizontal: 12, paddingTop: 6, marginBottom: 12 }}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {[
-              "¿Sigue disponible?",
-              "¿Acepta financiación?",
-              "¿Se puede ver hoy?",
-              "¿Acepta permuta?",
-              "¿Cuál es el precio final?",
-              "¡Me interesa, hablamos!",
-            ].map((t) => (
-              <TouchableOpacity
-                key={t}
-                onPress={() => { setInput(t); updateTyping(); }}
-                style={{
-                  paddingHorizontal: 12,
-                  paddingVertical: 6,
-                  borderRadius: 999,
-                  backgroundColor: theme.inputBackground,
-                  borderWidth: 1,
-                  borderColor: theme.likeBoxBackground
-                }}
-              >
-                <Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }} numberOfLines={1}>{t}</Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-        </View>
-        <View style={{ paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.headerBackground }}>
-          <View style={{ 
-            flexDirection: "row", 
-            alignItems: "flex-end", 
-            gap: 8,
-            backgroundColor: theme.card,
-            borderRadius: 28,
-            borderWidth: 1,
-            borderColor: theme.likeBoxBackground,
-            padding: 6,
-            shadowColor: "#000",
-            shadowOffset: { width: 0, height: 2 },
-            shadowOpacity: 0.08,
-            shadowRadius: 4,
-            elevation: 2
-          }}>
-            <View style={{ 
-              flex: 1, 
-              flexDirection: "row", 
-              alignItems: "flex-end",
-              paddingHorizontal: 8,
-              paddingVertical: 4
-            }}>
-              <Ionicons name="chatbubble-ellipses-outline" size={18} color={theme.textMuted} style={{ marginRight: 8, alignSelf: "center" }} />
-              <TextInput 
-                value={input} 
-                onChangeText={(t) => { setInput(t); updateTyping(); }} 
-                placeholder="Escribí un mensaje…" 
-                placeholderTextColor={theme.textMuted} 
-                multiline
-                onContentSizeChange={(e) => {
-                  const h = e.nativeEvent.contentSize.height;
-                  const clamped = Math.max(40, Math.min(120, h));
-                  setInputHeight(clamped);
-                }}
-                style={{ 
-                  flex: 1, 
-                  minHeight: 40,
-                  maxHeight: 120,
-                  height: inputHeight,
-                  paddingHorizontal: 4, 
-                  paddingVertical: 8, 
-                  color: theme.text, 
-                  fontSize: 16
-                }} 
-              />
+          {starters.length > 0 && !isBlocked && (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
+              {starters.map((t) => (
+                <Pressable key={t} onPress={() => setInput(t)} accessibilityRole="button" style={({ pressed }) => ({ minHeight: 44, justifyContent: "center", paddingHorizontal: 15, borderRadius: 99, backgroundColor: theme.card, opacity: pressed ? 0.7 : 1 })}>
+                  <Text style={{ color: theme.text, fontSize: 14, fontWeight: "700" }}>{t}</Text>
+                </Pressable>
+              ))}
             </View>
-            <Animated.View style={{ 
-              transform: [{ scale: sendScale }],
-            }}>
-              <TouchableOpacity 
-                onPress={() => {
-                  if (!input.trim() || sending || loading) return;
-                  Animated.sequence([
-                    Animated.timing(sendScale, { toValue: 0.92, duration: 80, useNativeDriver: true }),
-                    Animated.timing(sendScale, { toValue: 1, duration: 100, useNativeDriver: true }),
-                  ]).start();
-                  send();
-                }} 
-                disabled={!input.trim() || sending || loading} 
-                style={{ 
-                  backgroundColor: input.trim() && !sending && !loading ? theme.accent : theme.textMuted, 
-                  width: 48,
-                  height: 48,
-                  borderRadius: 24, 
-                  alignItems: "center",
-                  justifyContent: "center",
-                  shadowColor: "#000",
-                  shadowOffset: { width: 0, height: 2 },
-                  shadowOpacity: 0.15,
-                  shadowRadius: 3,
-                  elevation: 3
-                }}
-              >
-            <Ionicons name={"arrow-up"} size={20} color={theme.buttonText} />
-              </TouchableOpacity>
-            </Animated.View>
-          </View>
+          )}
         </View>
+
+        {isBlocked ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 8, borderTopWidth: 1, borderTopColor: theme.border }}>
+            <Text style={{ flex: 1, color: theme.textMuted, fontSize: 15 }}>Bloqueaste a {peer.name}.</Text>
+            <Pressable onPress={() => setBlockConfirmVisible(true)} accessibilityRole="button" style={{ minHeight: 44, justifyContent: "center" }}>
+              <Text style={{ color: theme.accent, fontSize: 15, fontWeight: "800" }}>Desbloquear</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: theme.border }}>
+            <TextInput
+              value={input}
+              onChangeText={(t) => { setInput(t); updateTyping(); }}
+              accessibilityLabel="Mensaje"
+              placeholder="Escribí un mensaje"
+              placeholderTextColor={theme.textMuted}
+              multiline
+              style={{ flex: 1, minHeight: 46, maxHeight: 130, borderRadius: 23, paddingHorizontal: 18, paddingTop: 12, paddingBottom: 12, backgroundColor: theme.background, color: theme.text, fontSize: 16 }}
+            />
+            <Pressable
+              onPress={send}
+              disabled={!canSend}
+              accessibilityRole="button"
+              accessibilityLabel="Enviar"
+              accessibilityState={{ disabled: !canSend }}
+              style={({ pressed }) => ({ width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: canSend ? theme.buttonBackground : theme.inputBackground, opacity: pressed ? 0.8 : 1 })}
+            >
+              <Ionicons name="arrow-up" size={22} color={canSend ? theme.buttonText : theme.textMuted} />
+            </Pressable>
+          </View>
+        )}
       </KeyboardAvoidingView>
+
+      <CustomAlert visible={alertVisible} title={alertConfig.title} message={alertConfig.message} type={alertConfig.type} onClose={() => setAlertVisible(false)} />
+      <CustomAlert
+        visible={blockConfirmVisible}
+        title={isBlocked ? `¿Desbloquear a ${peer.name}?` : `¿Bloquear a ${peer.name}?`}
+        message={isBlocked ? "Van a poder volver a escribirse." : "No vas a ver más sus mensajes. Lo podés deshacer cuando quieras."}
+        type="info"
+        showCancel
+        confirmText={isBlocked ? "Desbloquear" : "Bloquear"}
+        onClose={confirmBlockUser}
+        onCancel={() => setBlockConfirmVisible(false)}
+      />
+      <CustomAlert
+        visible={cancelDealConfirmVisible}
+        title="¿Cancelar el acuerdo?"
+        message="La oferta queda anulada y pueden volver a negociar."
+        type="error"
+        showCancel
+        confirmText="Sí, cancelar"
+        cancelText="Volver"
+        onClose={() => {
+          setCancelDealConfirmVisible(false);
+          handleOfferAction("withdraw").catch((e) => {
+            console.error("[offer]", e);
+            showAlert("Algo falló", "No se pudo cancelar el acuerdo. Probá de nuevo.", "error");
+          });
+        }}
+        onCancel={() => setCancelDealConfirmVisible(false)}
+      />
     </SafeAreaView>
   );
 }

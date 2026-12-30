@@ -23,7 +23,7 @@ export interface ListingQualityInput {
   km?: string | number;
   version?: string;
   price?: number;
-  marketAvg?: number | null; // promedio de mercado (usePriceSuggestion)
+  marketAvg?: number | null; // valor contra el que se compara (usePriceSuggestion)
   fuelType?: string;
   gearbox?: string;
 }
@@ -77,11 +77,10 @@ export function evaluateListing(i: ListingQualityInput): ListingQuality {
       hint: overpriced ? "Los autos muy por encima del promedio casi no reciben consultas." : undefined,
       weight: 20,
     });
-  } else {
+  } else if (!i.price) {
     checks.push({
-      label: "Comparar el precio con el mercado",
+      label: "Precio cargado",
       ok: false,
-      hint: "Completá marca, modelo y año para ver el promedio.",
       weight: 20,
     });
   }

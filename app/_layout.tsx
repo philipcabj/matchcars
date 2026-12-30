@@ -13,8 +13,12 @@ import * as Notifications from "expo-notifications";
 import { Redirect, Stack, usePathname, useRouter } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import React, { useEffect, useState } from "react";
-import { Image, LogBox, Platform, Text, TouchableOpacity, View } from "react-native";
+import { Image, LogBox, Platform, TouchableOpacity, View } from "react-native";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { Text } from "@/components/ui/Text";
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaView } from "react-native-safe-area-context";
 
 // Ignorar logs de advertencia/error en pantalla (YellowBox/RedBox) para el usuario final
 LogBox.ignoreAllLogs(true);
@@ -69,6 +73,8 @@ import { CompareFloatButton } from "@/components/CompareFloatButton";
 import { CompareProvider } from "@/contexts/CompareContext";
 import { HistoryProvider } from "@/contexts/HistoryContext";
 
+const SUPPORT_EMAIL = "matchcarsinfo@gmail.com";
+
 function RootStackContent() {
   const pathname = usePathname();
   const router = useRouter();
@@ -77,6 +83,11 @@ function RootStackContent() {
     ...Ionicons.font,
     ArchivoBlack: require("@/assets/fonts/ArchivoBlack-Regular.ttf"),
     Archivo: require("@/assets/fonts/Archivo-SemiBold.ttf"),
+    Inter_400Regular: require("@/assets/fonts/Inter_400Regular.ttf"),
+    Inter_500Medium: require("@/assets/fonts/Inter_500Medium.ttf"),
+    Inter_600SemiBold: require("@/assets/fonts/Inter_600SemiBold.ttf"),
+    Inter_700Bold: require("@/assets/fonts/Inter_700Bold.ttf"),
+    Inter_800ExtraBold: require("@/assets/fonts/Inter_800ExtraBold.ttf"),
   });
   const [splashDone, setSplashDone] = useState(false);
 
@@ -220,8 +231,25 @@ function RootStackContent() {
   // (arriba) incluye !initializing, así que AnimatedSplash no llega a
   // splashDone hasta que Firebase también terminó de inicializar la sesión.
 
-  // Redirigir a Términos si el usuario no los aceptó aún (evitar bucle si ya estamos en /terms)
-  if (user && profile && profile.acceptedTerms !== true && pathname !== "/terms") {
+  // Bloqueada por la administración: las reglas de Firestore ya no la dejan escribir; acá se le explica.
+  if (user && profile?.isBlocked && profile.role !== "admin") {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
+        <GlowBackground />
+        <EmptyState
+          icon="lock-closed-outline"
+          title="Tu cuenta está suspendida"
+          text={`Tus autos no se ven y no podés publicar ni escribir mensajes. Si creés que es un error o querés eliminar tu cuenta, escribinos a ${SUPPORT_EMAIL}.`}
+          action={{ label: "Escribirnos", onPress: () => { Linking.openURL(`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Cuenta suspendida")}`).catch(() => {}); } }}
+          secondary={{ label: "Cerrar sesión", onPress: () => { logout(); } }}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  // Redirigir a Términos si el usuario no los aceptó aún (evitar bucle si ya estamos en /terms).
+  // Desde ahí se pueden abrir los textos completos.
+  if (user && profile && profile.acceptedTerms !== true && !["/terms", "/legal-terms", "/privacy"].includes(pathname)) {
     return <Redirect href="/terms" />;
   }
 

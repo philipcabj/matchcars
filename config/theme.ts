@@ -35,6 +35,13 @@ export interface Theme {
   success: string;
   input: string;
   border: string;
+  // Rediseño dic 2026
+  accentBright: string; // tildes, progreso e íconos: nunca con texto encima
+  accentSoft: string;
+  accentSoftText: string;
+  ink: string; // barras y burbujas oscuras, siempre con texto blanco
+  goodBackground: string;
+  goodText: string;
   statusBarStyle: "light-content" | "dark-content";
 }
 
@@ -44,74 +51,97 @@ export const darkTheme: Theme = {
   text: "#F9FAFB",
   secondaryText: "#A5B1C2",
   accent: "#F97316",
-  primary: "#2563EB",
+  primary: "#374151",
   buttonBackground: "#F97316",
   buttonText: "#111827",
   inputBackground: "#111827",
   inputText: "#F9FAFB",
   headerBackground: "#0E1117",
-  tabBackground: "#050816",
+  tabBackground: "#151923",
   gradient: ["#050816", "#111827"],
 
   cardShadow: "#000000",
   likeBoxBackground: "#111827",
   textLight: "#E5E7EB",
-  textMuted: "#6B7280",
+  textMuted: "#9CA3AF",
   likeBox: "#1F2933",
   title: "#F9FAFB",
-  price: "#FACC15",
+  price: "#4ADE80",
   favoritedText: "#F9FAFB",
   favoriteButton: "#F97316",
   favoritedCardBackground: "#1E293B",
-  favoritedPrice: "#FACC15",
+  favoritedPrice: "#4ADE80",
   favoriteButtonDefault: "#4B5563",
   removeButton: "#EF4444",
   badgeBackground: "#1F2933",
   badgeText: "#F97316",
-  badgeBorder: "#4B5563",
+  badgeBorder: "#2B3341",
   subtext: "#9CA3AF",
   error: "#F87171",
   success: "#4ADE80",
   input: "#111827",
   border: "#1F2933",
   statusBarStyle: "light-content",
+
+  accentBright: "#F97316",
+  accentSoft: "#3A2114",
+  accentSoftText: "#FDBA74",
+  ink: "#2B3341",
+  goodBackground: "#12351F",
+  goodText: "#86EFAC",
 };
 
 export const lightTheme: Theme = {
   background: "#F3F4F6",
   card: "#FFFFFF",
   text: "#111827",
-  secondaryText: "#4B5563",
-  accent: "#F97316",
-  primary: "#2563EB",
-  buttonBackground: "#F97316",
-  buttonText: "#111827",
+  secondaryText: "#5B6472",
+  accent: "#EA580C",
+  primary: "#111827",
+  buttonBackground: "#EA580C",
+  buttonText: "#FFFFFF",
   inputBackground: "#E5E7EB",
   inputText: "#111827",
-  headerBackground: "#E5E7EB",
-  tabBackground: "#E5E7EB",
+  headerBackground: "#F3F4F6",
+  tabBackground: "#FFFFFF",
   gradient: ["#F9FAFB", "#E5E7EB"],
 
   cardShadow: "#000000",
   likeBoxBackground: "#E5E7EB",
-  textLight: "#6B7280",
-  textMuted: "#9CA3AF",
+  textLight: "#5B6472",
+  textMuted: "#5B6472",
   likeBox: "#D1D5DB",
   title: "#111827",
   price: "#16A34A",
   favoritedText: "#111827",
-  favoriteButton: "#F97316",
+  favoriteButton: "#EA580C",
   favoritedCardBackground: "#FEF3C7",
   favoritedPrice: "#16A34A",
   favoriteButtonDefault: "#6B7280",
   removeButton: "#DC2626",
   badgeBackground: "#E5E7EB",
   badgeText: "#1F2933",
-  badgeBorder: "#9CA3AF",
-  subtext: "#6B7280",
+  badgeBorder: "#D1D5DB",
+  subtext: "#5B6472",
   error: "#B91C1C",
   success: "#22C55E",
   input: "#FFFFFF",
   border: "#E5E7EB",
   statusBarStyle: "dark-content",
+
+  accentBright: "#F97316",
+  accentSoft: "#FFEDE0",
+  accentSoftText: "#9A3412",
+  ink: "#111827",
+  goodBackground: "#DCFCE7",
+  goodText: "#166534",
 };
+
+// Sombra única de las tarjetas (la misma de los reels).
+export const cardElevation = {
+  shadowColor: "#111827",
+  shadowOffset: { width: 0, height: 6 },
+  shadowOpacity: 0.09,
+  shadowRadius: 10,
+  elevation: 3,
+} as const;

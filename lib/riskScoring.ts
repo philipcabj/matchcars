@@ -24,15 +24,15 @@ export async function evaluateVehicleRisk(options: {
       options.currency
     );
     if (analysis.avg > 0) {
-      if (options.price < analysis.avg * 0.6) {
+      if (options.price < analysis.min * 0.6) {
         flags.push("price_outlier");
         score += 4;
-      } else if (options.price > analysis.avg * 1.5) {
+      } else if (options.price > analysis.max * 1.5) {
         flags.push("price_high_outlier");
         score += 3;
       }
       const currentYear = new Date().getFullYear();
-      if (options.year >= currentYear && options.price < analysis.avg * 0.8) {
+      if (options.year >= currentYear && options.price < analysis.min * 0.8) {
         flags.push("year_price_mismatch");
         score += 2;
       }

@@ -6,11 +6,11 @@ import {
     Modal,
     ScrollView,
     StyleSheet,
-    Text,
     TextInput,
     TouchableOpacity,
     View
 } from "react-native";
+import { Text } from "@/components/ui/Text";
 
 interface SelectionModalProps {
   visible: boolean;
@@ -21,7 +21,7 @@ interface SelectionModalProps {
   value?: string;
   searchable?: boolean;
   placeholder?: string;
-  variant?: "modal" | "inline";
+  variant?: "modal" | "inline" | "embedded"; // embedded: solo la lista, dentro de otro panel
 }
 
 export function SelectionModal({
@@ -51,7 +51,8 @@ export function SelectionModal({
   if (!visible && variant === "modal") return null;
 
   const renderContent = () => (
-    <View style={{ flex: 1, backgroundColor: variant === "inline" ? "transparent" : theme.card, borderRadius: variant === "modal" ? 16 : 0, overflow: "hidden" }}>
+    // flex: 1 solo con un padre de alto fijo: en iOS, dentro de un maxHeight, la lista queda en 0.
+    <View style={{ ...(variant === "embedded" ? { flex: 1 } : { flexShrink: 1 }), backgroundColor: variant === "inline" ? "transparent" : theme.card, borderRadius: variant === "modal" ? 16 : 0, overflow: "hidden" }}>
       {variant === "modal" && (
         <View style={[styles.header, { borderBottomColor: theme.badgeBorder }]}>
           <Text style={[styles.title, { color: theme.text }]}>{title}</Text>
@@ -238,6 +239,8 @@ export function SelectionModal({
       )}
     </View>
   );
+
+  if (variant === "embedded") return renderContent();
 
   if (variant === "inline") {
     if (!visible) return null; // Or keep it visible if inline logic differs, but user code toggles visibility.

@@ -1,11 +1,13 @@
 import { BodyTypeIcon } from "@/components/BodyTypeIcon";
 import { BuyerPreferencesModal } from "@/components/BuyerPreferencesModal";
-import { CarCard } from "@/components/cards/carcard";
+import { CarCard, CarCardSkeleton } from "@/components/cards/carcard";
 import { CustomAlert } from "@/components/CustomAlert";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
 import { Header } from "@/components/Header";
-import { SkeletonList } from "@/components/SkeletonLoader";
+import { FiltersSheet } from "@/components/FiltersSheet";
+import { GlowBackground } from "@/components/ui/GlowBackground";
 import { WebContainer } from "@/components/WebContainer";
+import { cardElevation } from "@/config/theme";
 import { useAuth } from "@/contexts/AuthContext";
 import { useHistory } from "@/contexts/HistoryContext";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -14,21 +16,24 @@ import { db } from "@/lib/firebase";
 import { logger } from "@/lib/logger";
 import { calcMatchScore } from "@/lib/matchScore";
 import { parseSearchQuery } from "@/lib/ai";
-import { sendNotificationEmail } from "@/lib/mail";
 import { getBoostScoreMultiplier, hasUnlimitedFeatured, hasWeekendBoost, isDealerPlan } from "@/lib/planChecks";
 import { getListingYears, getUsdToArsRate } from "@/lib/pricing";
 import { logSearchEvent } from "@/lib/search-analytics";
 import type { BuyerPreferences } from "@/types/user";
 import type { Vehicle } from "@/types/vehicle";
 import { safeDate } from "@/utils/dateUtils";
+import { priceDropPercent } from "@/lib/priceDrop";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { loadVehiclesCache, saveVehiclesCache } from "@/lib/offlineCache";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { DocumentSnapshot, arrayRemove, arrayUnion, collection, deleteDoc, doc, documentId, getDoc, getDocs, increment, limit, onSnapshot, query, serverTimestamp, setDoc, startAfter, Timestamp, updateDoc, where } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, FlatList, Image, Platform, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { ActivityIndicator, FlatList, Platform, Pressable, RefreshControl, ScrollView, TextInput, View } from "react-native";
+import { Image } from "expo-image";
+import { toVehicle } from "@/lib/toVehicle";
+import { Text } from "@/components/ui/Text";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as CarModelsAr from "../../config/carModelsAr";
 
 type SortKey = "relevance" | "price_asc" | "price_desc" | "year_desc" | "km_asc" | "newest";
@@ -37,7 +42,7 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: "newest", label: "Más nuevos" },
   { key: "price_asc", label: "Menor precio" },
   { key: "price_desc", label: "Mayor precio" },
-  { key: "year_desc", label: "Año ↓" },
+  { key: "year_desc", label: "Más modernos" },
   { key: "km_asc", label: "Menos km" },
 ];
 // Fallback aproximado del dólar solo para ordenar por precio mezclando ARS/USD
@@ -74,6 +79,7 @@ import { BODY_TYPE_OPTIONS, BodyType, ELECTRIC_CHIP_IMAGE, ELECTRIC_CHIP_LABEL, 
 
 export default function AutosPublicTab() {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams();
   const owner = (params?.owner as string) || undefined;
@@ -109,39 +115,23 @@ export default function AutosPublicTab() {
   const [kmMax, setKmMax] = useState("");
   const [financingFilter, setFinancingFilter] = useState<"all" | "financed" | "not_financed">("all");
   const [fuelFilter, setFuelFilter] = useState("");
-  const [fuelOpen, setFuelOpen] = useState(false);
   const [bodyTypeFilter, setBodyTypeFilter] = useState<BodyType | "">("");
   // Chip "Eléctrico": filtro aparte del de combustible (eléctricos + híbridos).
   const [electricFilter, setElectricFilter] = useState(false);
-  const [brandOpen, setBrandOpen] = useState(false);
-  const [modelOpen, setModelOpen] = useState(false);
-  const [brandQuery, setBrandQuery] = useState("");
-  const [modelQuery, setModelQuery] = useState("");
-  
-  // Debounced search queries for better performance
-  const debouncedBrandQuery = useDebounce(brandQuery, 300);
-  const debouncedModelQuery = useDebounce(modelQuery, 300);
   
   const [makesRemote, setMakesRemote] = useState<string[]>([]);
   const [modelsRemote, setModelsRemote] = useState<string[]>([]);
-  const [provinceOpen, setProvinceOpen] = useState(false);
-  const [provinceQuery, setProvinceQuery] = useState("");
-  const [yearMinOpen, setYearMinOpen] = useState(false);
-  const [yearMaxOpen, setYearMaxOpen] = useState(false);
   // Years that currently have an active listing (scoped to the selected brand/model, if any),
   // so the year filter doesn't offer years with nothing to find. Falls back to the generic
   // 40-year range while loading or if the lookup comes back empty.
   const [yearFilterOptions, setYearFilterOptions] = useState<number[] | null>(null);
   const [yearFilterLoading, setYearFilterLoading] = useState(false);
-  const [priceMinOpen, setPriceMinOpen] = useState(false);
-  const [priceMaxOpen, setPriceMaxOpen] = useState(false);
-  const [kmMinOpen, setKmMinOpen] = useState(false);
-  const [kmMaxOpen, setKmMaxOpen] = useState(false);
-  const [filtersCollapsed, setFiltersCollapsed] = useState(true);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [smartSearching, setSmartSearching] = useState(false);
   const [smartSummary, setSmartSummary] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>("relevance");
-  const [sortOpen, setSortOpen] = useState(false);
+  // Atajos de la fila de arriba: no se guardan, son para mirar un rato.
+  const [quick, setQuick] = useState<"" | "drops" | "trade">("");
   const [usdArsRate, setUsdArsRate] = useState<number>(USD_ARS_FALLBACK);
 
   useEffect(() => {
@@ -183,16 +173,9 @@ export default function AutosPublicTab() {
         if (f.fuel) setFuelFilter(f.fuel);
         if (f.bodyType) setBodyTypeFilter(f.bodyType);
         if (f.electric) setElectricFilter(true);
-        if (f.electric) setElectricFilter(true);
         if (f.currency) setFilterCurrency(f.currency);
         if (f.sort && SORT_OPTIONS.some((o) => o.key === f.sort)) setSortBy(f.sort);
         
-        // If any filter is active, expand the filter section (el orden no
-        // cuenta como filtro).
-        // Las placas de tipo / eléctrico ya se ven siempre: no abren el panel.
-        const { sort: _sort, bodyType: _bodyType, electric: _electric, ...filterVals } = f;
-        const hasFilters = Object.values(filterVals).some(v => v !== "" && v !== "all" && v !== undefined);
-        if (hasFilters) setFiltersCollapsed(false);
       }
     } catch (e) {
       console.error("Error loading filters:", e);
@@ -213,7 +196,7 @@ export default function AutosPublicTab() {
     setFuelFilter("");
     setBodyTypeFilter("");
     setElectricFilter(false);
-    setElectricFilter(false);
+    setQuick("");
     setFilterCurrency(undefined);
     setModelsRemote([]);
     setSmartSummary(null);
@@ -250,7 +233,6 @@ export default function AutosPublicTab() {
       if (f.financing) setFinancingFilter("financed");
       setSmartSummary(res?.summary || null);
       setSearchQuery("");
-      setFiltersCollapsed(false);
     } catch {
       setSmartSummary("No se pudo procesar la búsqueda.");
     } finally {
@@ -319,7 +301,6 @@ export default function AutosPublicTab() {
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
   const [recentVehicles, setRecentVehicles] = useState<Vehicle[]>([]);
-  const [recentLoading, setRecentLoading] = useState(false);
 
   // Sync buyer preferences from profile
   useEffect(() => {
@@ -372,24 +353,7 @@ export default function AutosPublicTab() {
       snap.forEach((docSnap) => {
         const data: any = docSnap.data();
         if (data.userId && blockedUserIds.includes(data.userId)) return;
-        const mapped: Vehicle = {
-          id: docSnap.id,
-          brand: data.brand, model: data.model, version: data.version ?? undefined,
-          year: data.year, price: data.price, currency: data.currency, km: data.km,
-          coverImage: data.coverImage ?? data.images?.cover ?? undefined,
-          additionalImages: data.additionalImages ?? data.images?.gallery ?? undefined,
-          city: data.location?.city ?? data.city,
-          province: data.location?.province ?? data.province,
-          location: data.location ? { latitude: data.location.latitude, longitude: data.location.longitude, address: data.location.address, city: data.location.city, province: data.location.province } : undefined,
-          userId: data.userId, userName: data.userName, createdAt: data.createdAt,
-          published: data.published, fuelType: data.fuelType ?? data.fuel,
-          bodyType: data.bodyType,
-          acceptsFinancing: data.acceptsFinancing, financing: data.financing ?? undefined,
-          gearbox: data.gearbox, isFeatured: data.isFeatured, userPlan: data.userPlan,
-          status: data.status, sellerRating: data.sellerRating,
-          sellerReviewCount: data.sellerReviewCount, sellerTrustLevel: data.sellerTrustLevel,
-        };
-        newItems.push(mapped);
+        newItems.push(toVehicle(docSnap.id, data));
       });
 
       setVehicles(prev => {
@@ -426,7 +390,6 @@ export default function AutosPublicTab() {
         return;
       }
       try {
-        setRecentLoading(true);
         const ids = viewedIds.slice(0, 3);
         const q = query(
           collection(db, "vehicles"),
@@ -442,8 +405,6 @@ export default function AutosPublicTab() {
       } catch (e) {
         console.error(e);
         setRecentVehicles([]);
-      } finally {
-        setRecentLoading(false);
       }
     };
     fetchRecentVehicles();
@@ -474,7 +435,9 @@ export default function AutosPublicTab() {
   ];
   
   const combinedMakes = React.useMemo(() => {
-    return Array.from(new Set([...DEFAULT_MAKES, ...makesRemote])).sort();
+    // El catálogo remoto repite algunas marcas en mayúsculas ("CHEVROLET").
+    const known = new Set(DEFAULT_MAKES.map((m) => m.toLowerCase()));
+    return [...DEFAULT_MAKES, ...new Set(makesRemote.filter((m) => !known.has(m.toLowerCase())))].sort();
   }, [DEFAULT_MAKES, makesRemote]);
 
   const DEFAULT_MODELS_BY_MAKE: Record<string, string[]> = MODELS_AR.length ? MODELS_AR.reduce((acc, item) => {
@@ -528,12 +491,14 @@ export default function AutosPublicTab() {
       (v.version || "").toLowerCase().includes(sq) ||
       (v.description || "").toLowerCase().includes(sq);
 
+    const quickMatch = !quick || (quick === "trade" ? !!v.acceptsTradeIn : priceDropPercent(v) > 0);
+
     // Exclude sold and unpublished vehicles from the public index
     // Note: If 'owner' or 'favOf' params are present, we might want different behavior,
     // but generally sold cars shouldn't appear in the main feed.
     const statusMatch = v.status !== 'sold' && v.status !== 'deleted' && v.status !== 'blocked' && v.status !== 'rejected' && v.published !== false;
 
-    return favMatch && ownerMatch && notMineMatch && brandMatch && modelMatch && provinceMatch && yearMatch && currencyListMatch && priceMatch && kmMatch && finMatch && fuelMatch && bodyTypeMatch && electricMatch && searchMatch && statusMatch;
+    return favMatch && ownerMatch && notMineMatch && brandMatch && modelMatch && provinceMatch && yearMatch && currencyListMatch && priceMatch && kmMatch && finMatch && fuelMatch && bodyTypeMatch && electricMatch && searchMatch && quickMatch && statusMatch;
   });
 
   // Orden elegido por el usuario. "Sugeridos" respeta el orden con el que
@@ -572,12 +537,14 @@ export default function AutosPublicTab() {
   }, [debouncedSearchQuery, brandFilter, modelFilter, provinceFilter, fuelFilter, bodyTypeFilter, electricFilter, priceMin, priceMax, yearMin, yearMax, financingFilter, filterCurrency]);
 
   // Auto-load more pages when active filters produce fewer than PAGE_SIZE results
+  // shortcut: para ordenar de verdad hay que tener todos los avisos; con pocos
+  // cientos alcanza, con miles hay que ordenar en la consulta.
   const PAGE_SIZE_CONST = 20;
   React.useEffect(() => {
-    if (!loading && !loadingMore && hasMore && filteredVehicles.length < PAGE_SIZE_CONST) {
+    if (!loading && !loadingMore && hasMore && (sortBy !== "relevance" || filteredVehicles.length < PAGE_SIZE_CONST)) {
       loadMore();
     }
-  }, [filteredVehicles.length, hasMore, loading, loadingMore]);
+  }, [filteredVehicles.length, hasMore, loading, loadingMore, sortBy]);
 
   async function loadMakes() {
     try {
@@ -649,42 +616,7 @@ export default function AutosPublicTab() {
           return;
         }
 
-        const mapped: Vehicle = {
-          id: doc.id,
-          brand: data.brand,
-          model: data.model,
-          version: data.version ?? undefined,
-          year: data.year,
-          price: data.price,
-          currency: data.currency,
-          km: data.km,
-          coverImage: data.coverImage ?? data.images?.cover ?? undefined,
-          additionalImages: data.additionalImages ?? data.images?.gallery ?? undefined,
-          city: data.location?.city ?? data.city,
-          province: data.location?.province ?? data.province,
-          location: data.location ? {
-            latitude: data.location.latitude ?? undefined,
-            longitude: data.location.longitude ?? undefined,
-            address: data.location.address ?? undefined,
-            city: data.location.city ?? undefined,
-            province: data.location.province ?? undefined,
-          } : undefined,
-          userId: data.userId,
-          userName: data.userName,
-          createdAt: data.createdAt,
-          published: data.published,
-          fuelType: data.fuelType ?? data.fuel,
-          bodyType: data.bodyType,
-          acceptsFinancing: data.acceptsFinancing,
-          financing: data.financing ?? undefined,
-          gearbox: data.gearbox,
-          isFeatured: data.isFeatured,
-          userPlan: data.userPlan,
-          status: data.status,
-          sellerRating: data.sellerRating,
-          sellerReviewCount: data.sellerReviewCount,
-          sellerTrustLevel: data.sellerTrustLevel,
-        };
+        const mapped = toVehicle(doc.id, data);
 
         // Lazy expiration check (7 days) for non-dealers
         if (mapped.isFeatured && data.featuredAt && !hasUnlimitedFeatured(mapped.userPlan ?? "")) {
@@ -757,7 +689,7 @@ export default function AutosPublicTab() {
     });
 
     return () => unsub();
-  }, [provinceFilter, brandFilter, modelFilter, yearMin, yearMax, priceMin, priceMax, kmMin, kmMax, financingFilter, fuelFilter, owner, favOf, filterCurrency, blockedUserIds, refreshTrigger]);
+  }, [blockedUserIds, refreshTrigger]);
 
     // Effect to fetch missing user names (if they look like emails)
     useEffect(() => {
@@ -897,596 +829,262 @@ export default function AutosPublicTab() {
           console.error("Error adding like to vehicle:", e2);
         }
       }
-
-      // Send Notification Email
-      if (vehicleOwnerId && vehicleOwnerId !== user.uid) {
-        try {
-           const vSnap = await getDoc(vRef);
-           const vData = vSnap.data() as any;
-           const carModel = `${vData?.brand || ""} ${vData?.model || ""}`.trim();
-   
-           const myVehiclesRef = query(
-               collection(db, "vehicles"), 
-               where("userId", "==", user.uid), 
-               where("likedBy", "array-contains", vehicleOwnerId)
-           );
-           const matchSnap = await getDocs(myVehiclesRef);
-           const isMatch = !matchSnap.empty;
-   
-           const myName = (user.displayName || (user.email?.split('@')[0] ?? "Usuario")).trim();
-           
-           await sendNotificationEmail(isMatch ? "match" : "like", {
-               recipientUid: vehicleOwnerId,
-               senderName: myName,
-               senderUid: user.uid,
-               subject: isMatch ? `¡Tenés un nuevo Match con ${myName}!` : `¡A ${myName} le gustó tu auto!`,
-               carModel: carModel
-           });
-        } catch (err) {
-           console.error("Error sending notification:", err);
-        }
-      }
     }
   };
 
-  return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={{ flex: 1, backgroundColor: theme.background }}>
-      <WebContainer>
-      <Header />
-      {Platform.OS === 'web' && <DownloadAppBanner floating />}
+  const smartReady = searchQuery.trim().length > 8 && searchQuery.trim().includes(" ");
+  const hasPrefs = !!buyerPrefs && Object.values(buyerPrefs).some(Boolean);
+  const isNative = Platform.OS !== "web";
+  const sortLabel = SORT_OPTIONS.find((o) => o.key === sortBy)?.label ?? "";
+  const customSort = sortBy !== "relevance" && sortBy !== "newest";
+  const priceSign = filterCurrency === "USD" ? "US$" : "$";
+  const thousands = (n: string) => Number(n).toLocaleString("es-AR");
+  const activeNames = [
+    brandFilter, modelFilter, provinceFilter, fuelFilter,
+    yearMin && `${yearMin} o más nuevo`, yearMax && `${yearMax} o más viejo`,
+    priceMin && `más de ${priceSign} ${thousands(priceMin)}`, priceMax && `hasta ${priceSign} ${thousands(priceMax)}`,
+    kmMin && `más de ${thousands(kmMin)} km`, kmMax && `hasta ${thousands(kmMax)} km`,
+    financingFilter === "financed" ? "con financiación" : financingFilter === "not_financed" ? "sin financiación" : "",
+    filterCurrency && !priceMin && !priceMax && (filterCurrency === "USD" ? "en dólares" : "en pesos"),
+  ].filter(Boolean).join(" · ");
 
-      {Platform.OS === 'web' && (
-        // Accesos compactos (un renglón cada uno) para no empujar la primera publicación fuera de pantalla.
-        <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 2 }}>
-          <TouchableOpacity
-            onPress={() => router.push("/(screens)/agencias" as any)}
-            style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: theme.card, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 10, borderWidth: 1, borderColor: theme.border }}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="business" size={14} color={theme.accent} />
-            <Text numberOfLines={1} style={{ color: theme.text, fontWeight: "700", fontSize: 12 }}>Agencias</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => router.push("/(screens)/tasador" as any)}
-            style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: theme.card, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 10, borderWidth: 1, borderColor: theme.border }}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="calculator-outline" size={14} color="#8B5CF6" />
-            <Text numberOfLines={1} style={{ color: theme.text, fontWeight: "700", fontSize: 12 }}>¿Cuánto vale tu auto?</Text>
-          </TouchableOpacity>
+  const steps = (list: number[], unit = "") => list.map((n) => ({ value: String(n), label: `${n.toLocaleString("es-AR")}${unit}` }));
+  const same = (list: string[]) => list.map((v) => ({ value: v, label: v }));
+  const years = yearFilterOptions ?? YEAR_OPTIONS;
+  const priceHint = filterCurrency ? undefined : "Elegí la moneda";
+
+  const chips = [
+    { key: "all", label: "Sugeridos", selected: !quick && sortBy === "relevance", onPress: () => { setQuick(""); setSortBy("relevance"); } },
+    { key: "newest", label: "Recientes", selected: !quick && sortBy === "newest", onPress: () => { setQuick(""); setSortBy("newest"); } },
+    ...(customSort ? [{ key: "sort", label: sortLabel, selected: !quick, onPress: () => setFiltersOpen(true) }] : []),
+    { key: "drops", label: "Bajaron de precio", selected: quick === "drops", onPress: () => setQuick(quick === "drops" ? "" : "drops") },
+    { key: "trade", label: "Permutan", selected: quick === "trade", onPress: () => setQuick(quick === "trade" ? "" : "trade") },
+    ...(isNative && !profile?.hideHomeRecentlyViewed && recentVehicles.length > 0
+      ? [{ key: "seen", label: "Los que viste", selected: false, onPress: () => router.push("/(screens)/recently-viewed") }]
+      : []),
+    ...(isNative && user && hasPrefs ? [{ key: "prefs", label: "Lo que busco", selected: false, onPress: () => setShowPrefsModal(true) }] : []),
+  ];
+
+  const listHeader = (
+    <View style={{ gap: 12, paddingBottom: 14 }}>
+      {/* Los seis a la vista, sin deslizar. Fondo claro también de noche: las ilustraciones son a color. */}
+      <View style={{ flexDirection: "row", backgroundColor: "#FFFFFF", borderRadius: 16, padding: 2 }}>
+        {[...BODY_TYPE_OPTIONS, ELECTRIC_CHIP_LABEL].map((bt) => {
+          // "Eléctrico" no es una carrocería: prende su propio filtro (combustible).
+          const isElectric = bt === ELECTRIC_CHIP_LABEL;
+          const selected = isElectric ? electricFilter : bodyTypeFilter === bt;
+          return (
+            <Pressable
+              key={bt}
+              onPress={() => (isElectric ? setElectricFilter(!selected) : setBodyTypeFilter(selected ? "" : (bt as BodyType)))}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              accessibilityLabel={bt}
+              style={{ flexGrow: 1, alignItems: "center", gap: 2, paddingVertical: 4, borderRadius: 14, backgroundColor: selected ? "#FFEDE0" : "#FFFFFF", borderWidth: 1.5, borderColor: selected ? "#EA580C" : "#FFFFFF" }}
+            >
+              <View style={{ width: 52, height: 26 }}>
+                {isElectric ? (
+                  <Image source={ELECTRIC_CHIP_IMAGE} style={{ width: "100%", height: "100%" }} contentFit="contain" />
+                ) : (
+                  <BodyTypeIcon type={bt as BodyType} />
+                )}
+              </View>
+              <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.1} style={{ color: selected ? "#9A3412" : "#111827", fontSize: 11, fontWeight: "600", letterSpacing: -0.3 }}>{bt}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {!favOf && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -16 }} contentContainerStyle={{ gap: 8, paddingHorizontal: 16 }}>
+          {chips.map((chip) => (
+            <Pressable
+              key={chip.key}
+              onPress={chip.onPress}
+              accessibilityRole="button"
+              accessibilityState={{ selected: chip.selected }}
+              style={({ pressed }) => ({ minHeight: 44, justifyContent: "center", paddingHorizontal: 16, borderRadius: 99, backgroundColor: chip.selected ? theme.ink : theme.card, opacity: pressed ? 0.7 : 1 })}
+            >
+              <Text style={{ fontSize: 14, fontWeight: "700", color: chip.selected ? "#FFFFFF" : theme.text }}>{chip.label}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+
+      {isOffline && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, padding: 14, backgroundColor: theme.accentSoft }}>
+          <Ionicons name="cloud-offline-outline" size={18} color={theme.accentSoftText} />
+          <Text style={{ flex: 1, color: theme.accentSoftText, fontSize: 14, fontWeight: "600" }}>Sin conexión. Estás viendo los últimos avisos guardados.</Text>
         </View>
       )}
 
-      <View style={{ paddingHorizontal: 16, paddingTop: 4, flex: 1 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 10 }}>
-          <View style={{ flex: 1, flexDirection: "row", alignItems: "center", backgroundColor: theme.inputBackground, borderRadius: 10, paddingHorizontal: 10, borderWidth: 1, borderColor: theme.likeBoxBackground }}>
-            <Ionicons name="search" size={16} color={theme.textMuted} />
-            <TextInput
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder="Buscá: “toyota automático hasta 15 palos en córdoba”"
-              placeholderTextColor={theme.textMuted}
-              returnKeyType="search"
-              onSubmitEditing={() => { if (searchQuery.trim().includes(" ")) runSmartSearch(); }}
-              style={{ flex: 1, color: theme.text, paddingVertical: 8, paddingHorizontal: 8, fontSize: 13 }}
-            />
-            {smartSearching ? (
-              <ActivityIndicator size="small" color={theme.accent} style={{ marginRight: 2 }} />
-            ) : searchQuery.trim().length > 8 && searchQuery.trim().includes(" ") ? (
-              <TouchableOpacity
-                onPress={runSmartSearch}
-                style={{ flexDirection: "row", alignItems: "center", gap: 3, backgroundColor: `${theme.accent}18`, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, marginRight: 2 }}
-              >
-                <Ionicons name="sparkles" size={12} color={theme.accent} />
-                <Text style={{ color: theme.accent, fontSize: 11, fontWeight: "700" }}>Buscar con IA</Text>
-              </TouchableOpacity>
-            ) : null}
-            {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery("")}>
-                <Ionicons name="close-circle" size={16} color={theme.textMuted} />
-              </TouchableOpacity>
-            )}
-          </View>
-          {Platform.OS !== "web" && !profile?.hideHomeRecentlyViewed && recentVehicles.length > 0 && (
-            <TouchableOpacity
-              onPress={() => router.push("/(screens)/recently-viewed")}
-              style={{ width: 40, height: 40, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: theme.inputBackground, borderWidth: 1, borderColor: theme.likeBoxBackground }}
-            >
-              <Ionicons name="time-outline" size={18} color={theme.text} />
-              <View style={{ position: "absolute", top: 1, right: 1, minWidth: 14, height: 14, borderRadius: 7, backgroundColor: theme.accent, alignItems: "center", justifyContent: "center", paddingHorizontal: 2 }}>
-                <Text style={{ color: "#fff", fontSize: 8, fontWeight: "700" }}>{recentVehicles.length}</Text>
-              </View>
-            </TouchableOpacity>
-          )}
+      {smartSummary && (
+        <Pressable
+          onPress={() => setSmartSummary(null)}
+          accessibilityRole="button"
+          accessibilityLabel={`${smartSummary}. Tocar para cerrar`}
+          style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: theme.accentSoft }}
+        >
+          <Ionicons name="sparkles" size={18} color={theme.accentSoftText} />
+          <Text style={{ flex: 1, color: theme.accentSoftText, fontSize: 14, fontWeight: "600" }}>{smartSummary}</Text>
+          <Ionicons name="close" size={18} color={theme.accentSoftText} />
+        </Pressable>
+      )}
+
+      {!!activeNames && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <Text numberOfLines={2} style={{ flex: 1, fontSize: 14, fontWeight: "600", color: theme.text }}>{activeNames}</Text>
+          <Pressable onPress={clearFilters} accessibilityRole="button" accessibilityLabel="Quitar todos los filtros" style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 4 }}>
+            <Text style={{ fontSize: 15, fontWeight: "800", color: theme.accent }}>Limpiar</Text>
+          </Pressable>
         </View>
-        {smartSummary && (
-          <TouchableOpacity
-            onPress={() => setSmartSummary(null)}
-            style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: `${theme.accent}12`, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, marginBottom: 8, borderWidth: 1, borderColor: `${theme.accent}30` }}
+      )}
+
+      {user && !favOf && isNative && !hasPrefs && (
+        <Pressable
+          onPress={() => setShowPrefsModal(true)}
+          accessibilityRole="button"
+          style={({ pressed }) => ({ minHeight: 48, flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: theme.card, opacity: pressed ? 0.7 : 1 })}
+        >
+          <Ionicons name="options-outline" size={20} color={theme.accent} />
+          <Text style={{ flex: 1, fontSize: 14, fontWeight: "600", color: theme.text }}>
+            Contanos qué buscás y te decimos cuánto coincide cada auto
+          </Text>
+          <Text style={{ fontSize: 14, fontWeight: "800", color: theme.accent }}>Empezar</Text>
+        </Pressable>
+      )}
+
+      {user && !favOf && likesRemaining <= 3 && (
+        <Text style={{ fontSize: 14, color: theme.textMuted }}>
+          {likesRemaining === 0 ? "Ya usaste tus 10 me gusta de hoy. Mañana tenés más." : `Te ${likesRemaining === 1 ? "queda 1" : `quedan ${likesRemaining}`} me gusta por hoy.`}
+        </Text>
+      )}
+    </View>
+  );
+
+  return (
+    <SafeAreaView edges={['left', 'right']} style={{ flex: 1, backgroundColor: theme.background }}>
+      <WebContainer>
+      <View style={{ paddingTop: insets.top, paddingBottom: 10 }}>
+        <GlowBackground />
+        <Header transparent />
+        <View style={{ marginHorizontal: 16, minHeight: 56, flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: theme.card, borderRadius: 18, paddingLeft: 15, paddingRight: 5, ...cardElevation }}>
+          <Ionicons name="search" size={20} color={theme.textMuted} />
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="SUV automática hasta 15 palos"
+            placeholderTextColor={theme.textMuted}
+            accessibilityLabel="Buscar autos"
+            returnKeyType="search"
+            onSubmitEditing={() => { if (searchQuery.trim().includes(" ")) runSmartSearch(); }}
+            style={{ flex: 1, minWidth: 0, minHeight: 46, color: theme.text, paddingHorizontal: 6, fontSize: 16, fontFamily: "Inter_500Medium" }}
+          />
+          {searchQuery.length > 0 && (
+            <Pressable onPress={() => setSearchQuery("")} accessibilityRole="button" accessibilityLabel="Borrar la búsqueda" hitSlop={6} style={{ width: 32, height: 44, alignItems: "center", justifyContent: "center" }}>
+              <Ionicons name="close-circle" size={20} color={theme.textMuted} />
+            </Pressable>
+          )}
+          {(isNative || smartReady) && (
+            // Con una frase escrita la interpreta la IA; vacío abre el asesor.
+            <Pressable
+              onPress={smartReady ? runSmartSearch : () => router.push("/(screens)/ai-advisor" as any)}
+              disabled={smartSearching}
+              accessibilityRole="button"
+              accessibilityLabel={smartReady ? "Buscar con IA" : "Preguntarle al asesor con IA"}
+              style={{ width: 44, height: 46, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: smartReady ? theme.buttonBackground : theme.accentSoft }}
+            >
+              {smartSearching
+                ? <ActivityIndicator size="small" color={smartReady ? theme.buttonText : theme.accent} />
+                : <Ionicons name="sparkles" size={20} color={smartReady ? theme.buttonText : theme.accentSoftText} />}
+            </Pressable>
+          )}
+          <Pressable
+            onPress={() => setFiltersOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={activeFilterCount > 0 ? `Filtros, ${activeFilterCount} activos` : "Filtros"}
+            style={{ width: 46, height: 46, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: theme.ink }}
           >
-            <Ionicons name="sparkles" size={13} color={theme.accent} />
-            <Text style={{ color: theme.text, fontSize: 12, flex: 1 }} numberOfLines={1}>{smartSummary}</Text>
-            <Ionicons name="close" size={13} color={theme.textMuted} />
-          </TouchableOpacity>
-        )}
-
-        <View style={{ flexDirection: "row", marginBottom: 8 }}>
-          {[...BODY_TYPE_OPTIONS, ELECTRIC_CHIP_LABEL].map((bt) => {
-            // "Eléctrico" no es una carrocería: prende su propio filtro (combustible).
-            const isElectric = bt === ELECTRIC_CHIP_LABEL;
-            const selected = isElectric ? electricFilter : bodyTypeFilter === bt;
-            return (
-              <TouchableOpacity
-                key={bt}
-                onPress={() => (isElectric ? setElectricFilter(!selected) : setBodyTypeFilter(selected ? "" : (bt as BodyType)))}
-                activeOpacity={0.85}
-                style={{
-                  flex: 1,
-                  alignItems: "center",
-                  gap: 3,
-                  marginHorizontal: 2,
-                }}
-              >
-                <View
-                  style={{
-                    width: "100%",
-                    aspectRatio: 1.55,
-                    borderRadius: 10,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    padding: 4,
-                    // Placa clara: las ilustraciones son a color.
-                    backgroundColor: selected ? "#fff4ea" : "#ffffff",
-                    borderWidth: 2,
-                    borderColor: selected ? theme.accent : "transparent",
-                    shadowColor: "#111827",
-                    shadowOpacity: 0.1,
-                    shadowRadius: 3,
-                    shadowOffset: { width: 0, height: 1 },
-                    elevation: 2,
-                  }}
-                >
-                  {isElectric ? (
-                    <Image source={ELECTRIC_CHIP_IMAGE} style={{ width: "100%", height: "100%" }} resizeMode="contain" />
-                  ) : (
-                    <BodyTypeIcon type={bt as BodyType} />
-                  )}
-                </View>
-                <Text numberOfLines={1} style={{ color: selected ? theme.accent : theme.textMuted, fontSize: 9.5, fontWeight: selected ? "700" : "600" }}>{bt}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6, gap: 6 }}>
-          <Text style={{ color: theme.text, fontSize: 16, fontWeight: "700" }}>Publicaciones</Text>
-          <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
-            {!favOf && (
-              <TouchableOpacity
-                onPress={() => setSortOpen((p) => !p)}
-                style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: sortOpen ? theme.accent : theme.likeBoxBackground, backgroundColor: theme.inputBackground }}
-              >
-                <Ionicons name="swap-vertical" size={12} color={sortOpen ? theme.accent : theme.text} />
-                <Text style={{ color: sortOpen ? theme.accent : theme.text, fontSize: 12 }} numberOfLines={1}>
-                  {SORT_OPTIONS.find((o) => o.key === sortBy)?.label}
-                </Text>
-                <Ionicons name={sortOpen ? "chevron-up" : "chevron-down"} size={12} color={sortOpen ? theme.accent : theme.text} />
-              </TouchableOpacity>
+            <Ionicons name="options" size={22} color="#FFFFFF" />
+            {activeFilterCount > 0 && (
+              <View style={{ position: "absolute", top: -5, right: -5, minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: "center", justifyContent: "center", backgroundColor: "#EA580C" }}>
+                <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "800" }}>{activeFilterCount}</Text>
+              </View>
             )}
-            <TouchableOpacity onPress={() => setFiltersCollapsed((p) => !p)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: hasActiveFilters ? theme.accent : theme.likeBoxBackground, backgroundColor: hasActiveFilters ? `${theme.accent}15` : theme.inputBackground, flexDirection: "row", alignItems: "center", gap: 4 }}>
-              {hasActiveFilters && (
-                <View style={{ minWidth: 16, height: 16, borderRadius: 8, backgroundColor: theme.accent, alignItems: "center", justifyContent: "center", paddingHorizontal: 4, marginRight: 2 }}>
-                  <Text style={{ color: "#fff", fontSize: 10, fontWeight: "700" }}>{activeFilterCount}</Text>
-                </View>
-              )}
-              <Text style={{ color: hasActiveFilters ? theme.accent : theme.text, fontSize: 12, fontWeight: hasActiveFilters ? "700" : "400" }}>{filtersCollapsed ? "Filtrar" : "Cerrar"}</Text>
-              <Ionicons name={filtersCollapsed ? "chevron-down" : "chevron-up"} size={12} color={hasActiveFilters ? theme.accent : theme.text} />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => user && router.push("/(screens)/add-car")} disabled={!user} style={{ backgroundColor: !user ? theme.textMuted : theme.accent, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, opacity: !user ? 0.7 : 1 }}>
-              <Text style={{ color: theme.buttonText, fontWeight: "700", fontSize: 12 }}>Publicar</Text>
-            </TouchableOpacity>
-          </View>
+          </Pressable>
         </View>
+      </View>
+      {!isNative && <DownloadAppBanner floating />}
 
-        {sortOpen && !favOf && (
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card }}>
-            {SORT_OPTIONS.map((opt) => {
-              const active = sortBy === opt.key;
-              return (
-                <TouchableOpacity
-                  key={opt.key}
-                  onPress={() => { setSortBy(opt.key); setSortOpen(false); }}
-                  style={{
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: active ? theme.accent : theme.likeBoxBackground,
-                    backgroundColor: active ? `${theme.accent}15` : theme.inputBackground,
-                  }}
-                >
-                  <Text style={{ color: active ? theme.accent : theme.text, fontSize: 12, fontWeight: active ? "700" : "400" }}>
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        )}
-        {hasActiveFilters && filtersCollapsed && (
-          <View style={{ marginBottom: 10, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: `${theme.accent}10`, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: `${theme.accent}30` }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
-              <Ionicons name="funnel" size={14} color={theme.accent} />
-              <Text style={{ color: theme.text, fontSize: 12, fontWeight: "500" }} numberOfLines={1}>
-                Filtros activos: {[brandFilter, modelFilter, provinceFilter, yearMin ? `>${yearMin}` : "", priceMax ? `<${priceMax}` : ""].filter(Boolean).join(", ") || "Personalizados"}
-              </Text>
-            </View>
-            <TouchableOpacity onPress={clearFilters} style={{ marginLeft: 8 }}>
-              <Text style={{ color: theme.accent, fontSize: 12, fontWeight: "700" }}>Limpiar</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-        {!filtersCollapsed && (
-        <View style={{ gap: 6, marginBottom: 6 }}>
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <TouchableOpacity onPress={async () => { await loadMakes(); setBrandOpen((p) => !p); }} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-              <Text style={{ color: theme.inputText, fontWeight: brandFilter ? "700" : "400", fontSize: 13 }}>{brandFilter || "Marca"}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity disabled={!brandFilter} onPress={async () => { if (!brandFilter) return; await loadModels(brandFilter); setModelOpen((p) => !p); }} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground, opacity: brandFilter ? 1 : 0.6 }}>
-              <Text style={{ color: theme.inputText, fontWeight: modelFilter ? "700" : "400", fontSize: 13 }}>{modelFilter || (brandFilter ? "Modelo" : "Elegí primero Marca")}</Text>
-            </TouchableOpacity>
-          </View>
-          {brandOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setBrandFilter(""); setModelFilter(""); setModelsRemote([]); setBrandQuery(""); setBrandOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setBrandOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              <TextInput value={brandQuery} onChangeText={setBrandQuery} placeholder="Buscar marca" placeholderTextColor={theme.textMuted} style={{ paddingHorizontal: 12, paddingVertical: 10, color: theme.text }} />
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ height: 220 }}>
-                {combinedMakes
-                  .filter((m) => m.toLowerCase().includes(debouncedBrandQuery.toLowerCase()))
-                  .map((m) => (
-                    <TouchableOpacity key={m} onPress={async () => { setBrandFilter(m); setModelFilter(""); await loadModels(m); setBrandOpen(false); setBrandQuery(""); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: m === brandFilter ? `${theme.accent}22` : undefined }}>
-                      <Text style={{ color: m === brandFilter ? theme.accent : theme.text }}>{m}</Text>
-                    </TouchableOpacity>
-                  ))}
-              </ScrollView>
-            </View>
-          )}
-          {modelOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setModelFilter(""); setModelQuery(""); setModelOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setModelOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              <TextInput value={modelQuery} onChangeText={setModelQuery} placeholder="Buscar modelo" placeholderTextColor={theme.textMuted} style={{ paddingHorizontal: 12, paddingVertical: 10, color: theme.text }} />
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ height: 220 }}>
-                {(modelsRemote.length ? modelsRemote : (DEFAULT_MODELS_BY_MAKE[brandFilter] || []))
-                  .filter((mo) => mo.toLowerCase().includes(debouncedModelQuery.toLowerCase()))
-                  .map((mo) => (
-                    <TouchableOpacity key={mo} onPress={() => { setModelFilter(mo); setModelOpen(false); setModelQuery(""); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: mo === modelFilter ? `${theme.accent}22` : undefined }}>
-                      <Text style={{ color: mo === modelFilter ? theme.accent : theme.text }}>{mo}</Text>
-                    </TouchableOpacity>
-                  ))}
-              </ScrollView>
-            </View>
-          )}
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <TouchableOpacity onPress={async () => { await loadYearFilterOptions(); setYearMinOpen((p) => !p); }} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-              <Text style={{ color: theme.inputText, fontWeight: yearMin ? "700" : "400", fontSize: 13 }}>{yearMin ? `Año mín: ${yearMin}` : "Año mín"}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={async () => { await loadYearFilterOptions(); setYearMaxOpen((p) => !p); }} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-              <Text style={{ color: theme.inputText, fontWeight: yearMax ? "700" : "400", fontSize: 13 }}>{yearMax ? `Año máx: ${yearMax}` : "Año máx"}</Text>
-            </TouchableOpacity>
-          </View>
-          {yearMinOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setYearMin(""); setYearMinOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setYearMinOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              {yearFilterLoading ? (
-                <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-                  <ActivityIndicator color={theme.accent} size="small" />
-                </View>
-              ) : (
-                <ScrollView keyboardShouldPersistTaps="handled">
-                  {(yearFilterOptions ?? YEAR_OPTIONS).slice().reverse().map((yo) => (
-                    <TouchableOpacity key={`ymin-${yo}`} onPress={() => { setYearMin(String(yo)); setYearMinOpen(false); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: String(yo) === yearMin ? `${theme.accent}22` : undefined }}>
-                      <Text style={{ color: String(yo) === yearMin ? theme.accent : theme.text }}>{yo}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              )}
-            </View>
-          )}
-          {yearMaxOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setYearMax(""); setYearMaxOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setYearMaxOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              {yearFilterLoading ? (
-                <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-                  <ActivityIndicator color={theme.accent} size="small" />
-                </View>
-              ) : (
-                <ScrollView keyboardShouldPersistTaps="handled">
-                  {(yearFilterOptions ?? YEAR_OPTIONS).map((yo) => (
-                    <TouchableOpacity key={`ymax-${yo}`} onPress={() => { setYearMax(String(yo)); setYearMaxOpen(false); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: String(yo) === yearMax ? `${theme.accent}22` : undefined }}>
-                      <Text style={{ color: String(yo) === yearMax ? theme.accent : theme.text }}>{yo}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              )}
-            </View>
-          )}
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            {(["ARS", "USD"] as const).map((cur) => {
-              const active = filterCurrency === cur;
-              return (
-                <TouchableOpacity
-                  key={cur}
-                  onPress={() => {
-                    if (active) { setFilterCurrency(undefined); setPriceMin(""); setPriceMax(""); }
-                    else { setFilterCurrency(cur); setPriceMin(""); setPriceMax(""); }
-                  }}
-                  style={{ flex: 1, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: active ? theme.accent : theme.likeBoxBackground, backgroundColor: active ? `${theme.accent}11` : theme.inputBackground, alignItems: "center" }}
-                >
-                  <Text style={{ color: active ? theme.accent : theme.text, fontWeight: "600", fontSize: 12 }}>{cur}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <TouchableOpacity disabled={!filterCurrency} onPress={() => setPriceMinOpen((p) => !p)} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground, opacity: !filterCurrency ? 0.6 : 1 }}>
-              <Text style={{ color: theme.inputText, fontWeight: priceMin ? "700" : "400", fontSize: 13 }}>{priceMin ? `Precio mín: ${Number(priceMin).toLocaleString("es-AR")} ${filterCurrency}` : (filterCurrency ? `Precio mín (${filterCurrency})` : "Precio mín")}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity disabled={!filterCurrency} onPress={() => setPriceMaxOpen((p) => !p)} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground, opacity: !filterCurrency ? 0.6 : 1 }}>
-              <Text style={{ color: theme.inputText, fontWeight: priceMax ? "700" : "400", fontSize: 13 }}>{priceMax ? `Precio máx: ${Number(priceMax).toLocaleString("es-AR")} ${filterCurrency}` : (filterCurrency ? `Precio máx (${filterCurrency})` : "Precio máx")}</Text>
-            </TouchableOpacity>
-          </View>
-          {priceMinOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setPriceMin(""); setPriceMinOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setPriceMinOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView keyboardShouldPersistTaps="handled">
-                {ACTIVE_PRICE_STEPS.map((ps) => (
-                  <TouchableOpacity key={`pmin-${ps}`} onPress={() => { setPriceMin(String(ps)); setPriceMinOpen(false); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: String(ps) === priceMin ? `${theme.accent}22` : undefined }}>
-                    <Text style={{ color: String(ps) === priceMin ? theme.accent : theme.text }}>{ps.toLocaleString("es-AR")}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
-          )}
-          {priceMaxOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setPriceMax(""); setPriceMaxOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setPriceMaxOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView keyboardShouldPersistTaps="handled">
-                {ACTIVE_PRICE_STEPS.map((ps) => (
-                  <TouchableOpacity key={`pmax-${ps}`} onPress={() => { setPriceMax(String(ps)); setPriceMaxOpen(false); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: String(ps) === priceMax ? `${theme.accent}22` : undefined }}>
-                    <Text style={{ color: String(ps) === priceMax ? theme.accent : theme.text }}>{ps.toLocaleString("es-AR")}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
-          )}
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <TouchableOpacity onPress={() => setKmMinOpen((p) => !p)} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-              <Text style={{ color: theme.inputText, fontWeight: kmMin ? "700" : "400", fontSize: 13 }}>{kmMin ? `KM mín: ${Number(kmMin).toLocaleString("es-AR")}` : "KM mín"}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => setKmMaxOpen((p) => !p)} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-              <Text style={{ color: theme.inputText, fontWeight: kmMax ? "700" : "400", fontSize: 13 }}>{kmMax ? `KM máx: ${Number(kmMax).toLocaleString("es-AR")}` : "KM máx"}</Text>
-            </TouchableOpacity>
-          </View>
-          {kmMinOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setKmMin(""); setKmMinOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setKmMinOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ height: 220 }}>
-                {KM_STEPS.map((ks) => (
-                  <TouchableOpacity key={`kmin-${ks}`} onPress={() => { setKmMin(String(ks)); setKmMinOpen(false); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: String(ks) === kmMin ? `${theme.accent}22` : undefined }}>
-                    <Text style={{ color: String(ks) === kmMin ? theme.accent : theme.text }}>{ks.toLocaleString("es-AR")}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
-          )}
-          {kmMaxOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setKmMax(""); setKmMaxOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setKmMaxOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ height: 220 }}>
-                {KM_STEPS.map((ks) => (
-                  <TouchableOpacity key={`kmax-${ks}`} onPress={() => { setKmMax(String(ks)); setKmMaxOpen(false); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: String(ks) === kmMax ? `${theme.accent}22` : undefined }}>
-                    <Text style={{ color: String(ks) === kmMax ? theme.accent : theme.text }}>{ks.toLocaleString("es-AR")}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
-          )}
-          <View style={{ flexDirection: "row", gap: 6 }}>
-            <TouchableOpacity onPress={() => setFuelOpen((p) => !p)} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-              <Text style={{ color: theme.inputText, fontWeight: fuelFilter ? "700" : "400", fontSize: 13 }}>{fuelFilter || "Combustible"}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => setProvinceOpen((p) => !p)} style={{ flex: 1, borderWidth: 1, borderColor: theme.likeBoxBackground, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: theme.inputBackground }}>
-               <Text style={{ color: theme.inputText, fontWeight: provinceFilter ? "700" : "400", fontSize: 13 }} numberOfLines={1}>{provinceFilter || "Provincia"}</Text>
-            </TouchableOpacity>
-          </View>
-
-          {fuelOpen && (
-             <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 180, elevation: 4, zIndex: 10 }}>
-               <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setFuelFilter(""); setFuelOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setFuelOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView keyboardShouldPersistTaps="handled">
-                {["Nafta", "Diésel", "Híbrido", "Eléctrico", "GNC"].map((f) => (
-                  <TouchableOpacity key={f} onPress={() => { setFuelFilter(f); setFuelOpen(false); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: f === fuelFilter ? `${theme.accent}22` : undefined }}>
-                    <Text style={{ color: f === fuelFilter ? theme.accent : theme.text }}>{f}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-             </View>
-          )}
-
-          {provinceOpen && (
-            <View style={{ marginTop: 6, borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: theme.card, borderRadius: 10, height: 220, elevation: 4, shadowColor: "#000", shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, zIndex: 10 }}>
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, padding: 8 }}>
-                <TouchableOpacity onPress={() => { setProvinceFilter(""); setProvinceQuery(""); setProvinceOpen(false); }} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Limpiar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setProvinceOpen(false)} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.text }}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              <TextInput value={provinceQuery} onChangeText={setProvinceQuery} placeholder="Buscar provincia" placeholderTextColor={theme.textMuted} style={{ paddingHorizontal: 12, paddingVertical: 10, color: theme.text }} />
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ height: 220 }}>
-                {PROVINCES.filter((p) => p.toLowerCase().includes(provinceQuery.toLowerCase())).map((p) => (
-                  <TouchableOpacity key={p} onPress={() => { setProvinceFilter(p); setProvinceOpen(false); setProvinceQuery(""); }} style={{ paddingVertical: 10, paddingHorizontal: 12, backgroundColor: p === provinceFilter ? `${theme.accent}22` : undefined }}>
-                    <Text style={{ color: p === provinceFilter ? theme.accent : theme.text }}>{p}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
-          )}
-
-          <View style={{ marginTop: 6 }}>
-            <Text style={{ color: theme.text, marginBottom: 2, fontSize: 12, fontWeight: "600" }}>Financiación</Text>
-            <View style={{ flexDirection: "row", backgroundColor: theme.inputBackground, borderRadius: 8, padding: 2 }}>
-               {[{l:"Todos", v:"all"}, {l:"Financia", v:"financed"}, {l:"No financia", v:"not_financed"}].map(opt => (
-                  <TouchableOpacity 
-                    key={opt.v} 
-                    onPress={() => setFinancingFilter(opt.v as any)}
-                    style={{ flex: 1, paddingVertical: 4, alignItems: "center", borderRadius: 6, backgroundColor: financingFilter === opt.v ? theme.card : "transparent", shadowOpacity: financingFilter === opt.v ? 0.1 : 0 }}
-                  >
-                     <Text style={{ color: financingFilter === opt.v ? theme.text : theme.textMuted, fontWeight: financingFilter === opt.v ? "700" : "400", fontSize: 12 }}>{opt.l}</Text>
-                  </TouchableOpacity>
-               ))}
-            </View>
-          </View>
-
-          <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={clearFilters}
-              style={{
-                marginTop: 8,
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: 10,
-                backgroundColor: theme.buttonBackground,
-                borderWidth: 1,
-                borderColor: theme.buttonBackground,
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 6,
-              }}
+      {!isNative && (
+        <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingBottom: 8 }}>
+          {[
+            { label: "Agencias", icon: "business-outline", href: "/(screens)/agencias" },
+            { label: "¿Cuánto vale tu auto?", icon: "calculator-outline", href: "/(screens)/tasador" },
+          ].map((link) => (
+            <Pressable
+              key={link.href}
+              onPress={() => router.push(link.href as any)}
+              accessibilityRole="link"
+              style={{ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, backgroundColor: theme.card, borderRadius: 99, paddingHorizontal: 10 }}
             >
-              <Ionicons name="refresh-outline" size={14} color={theme.buttonText} />
-              <Text style={{ color: theme.buttonText, fontWeight: "700", fontSize: 13 }}>Limpiar filtros</Text>
-            </TouchableOpacity>
+              <Ionicons name={link.icon as any} size={16} color={theme.accent} />
+              <Text numberOfLines={1} style={{ color: theme.text, fontWeight: "700", fontSize: 13 }}>{link.label}</Text>
+            </Pressable>
+          ))}
         </View>
-        )}
-        {!favOf && (
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", marginBottom: 6 }}>
-            <Text style={{ color: theme.textMuted, fontSize: 11 }}>Te quedan {likesRemaining} likes hoy</Text>
-          </View>
-        )}
-        {loading ? (
-          <SkeletonList count={5} />
-        ) : (
+      )}
+
+      <View style={{ flex: 1 }}>
           <FlatList
-                    refreshControl={
-                        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563eb" />
-                    }
-                    style={{ flex: 1 }}
-            contentContainerStyle={{ flexGrow: 1, paddingBottom: 20 }}
-            data={displayVehicles}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />}
+            style={{ flex: 1 }}
+            contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 16, paddingBottom: 24 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            ListHeaderComponent={listHeader}
+            data={loading ? [] : displayVehicles}
             keyExtractor={(item) => item.id}
             initialNumToRender={10}
             maxToRenderPerBatch={10}
             windowSize={5}
             onEndReachedThreshold={0.4}
             onEndReached={loadMore}
-            ListHeaderComponent={isOffline ? (
-              <View style={{ backgroundColor: "#92400e", flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10, marginBottom: 4 }}>
-                <Ionicons name="cloud-offline-outline" size={16} color="#fde68a" />
-                <Text style={{ color: "#fde68a", fontSize: 13, flex: 1 }}>Sin conexión — mostrando datos guardados</Text>
-              </View>
-            ) : null}
-
             ListFooterComponent={
-              loadingMore ? (
-                <View style={{ paddingVertical: 16, alignItems: "center" }}>
-                  <ActivityIndicator color={theme.accent} size="small" />
-                </View>
+              loadingMore && displayVehicles.length > 0 ? (
+                <ActivityIndicator color={theme.accent} size="small" style={{ paddingVertical: 16 }} />
               ) : !hasMore && displayVehicles.length > 0 ? (
-                <Text style={{ color: theme.textMuted, fontSize: 11, textAlign: "center", paddingVertical: 16 }}>
-                  — {displayVehicles.length} vehículos —
+                <Text style={{ color: theme.textMuted, fontSize: 14, textAlign: "center", paddingVertical: 16 }}>
+                  {displayVehicles.length === 1 ? "Es el único auto por ahora" : `Viste los ${displayVehicles.length} autos`}
                 </Text>
               ) : null
             }
             ListEmptyComponent={
-              <View style={{ flex: 1, alignItems: "center", justifyContent: "center", marginTop: 40, padding: 20 }}>
+              loading || (hasMore && !isOffline) ? (
+                <View accessibilityLabel="Cargando autos">
+                  <CarCardSkeleton />
+                  <CarCardSkeleton />
+                </View>
+              ) : (
+                <View style={{ alignItems: "center", gap: 8, paddingTop: 36, paddingHorizontal: 12 }}>
                   <Ionicons name="car-sport-outline" size={48} color={theme.textMuted} />
-                  <Text style={{ color: theme.textMuted, marginTop: 16, textAlign: "center", fontSize: 16 }}>
-                      {electricFilter
-                        ? "Todavía no hay autos eléctricos ni híbridos publicados con estos filtros. Volvé a mirar pronto."
-                        : "No se encontraron vehículos."}
+                  <Text style={{ color: theme.text, fontSize: 20, fontWeight: "800", letterSpacing: -0.5, textAlign: "center" }}>
+                    {quick === "drops" ? "Hoy no hay autos que hayan bajado" : "No hay autos así por ahora"}
                   </Text>
-                  {Platform.OS === 'web' && (
-                      <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 8 }}>
-                          {vehicles.length} vehículos cargados. (Revisá los filtros)
-                      </Text>
+                  <Text style={{ color: theme.textMuted, fontSize: 15, textAlign: "center" }}>
+                    {electricFilter ? "Todavía no hay eléctricos ni híbridos con estos filtros." : "Probá con menos filtros o volvé a mirar pronto."}
+                  </Text>
+                  {(hasActiveFilters || !!quick || !!searchQuery) && (
+                    <Pressable
+                      onPress={() => { clearFilters(); setSearchQuery(""); }}
+                      accessibilityRole="button"
+                      style={{ marginTop: 8, minHeight: 50, justifyContent: "center", paddingHorizontal: 22, borderRadius: 16, backgroundColor: theme.buttonBackground }}
+                    >
+                      <Text style={{ color: theme.buttonText, fontSize: 16, fontWeight: "800" }}>Ver todos los autos</Text>
+                    </Pressable>
                   )}
-              </View>
+                </View>
+              )
             }
             renderItem={({ item }) => (
             <CarCard
@@ -1530,7 +1128,6 @@ export default function AutosPublicTab() {
               }
             />
           )} />
-        )}
 
         <CustomAlert
           visible={alertConfig.visible}
@@ -1542,76 +1139,46 @@ export default function AutosPublicTab() {
       </View>
       </WebContainer>
 
-      {/* FABs — fijos, no scrollean */}
-      {Platform.OS !== "web" && (
-        <>
-          {/* FAB Asesor IA */}
-          <TouchableOpacity
-            onPress={() => router.push("/(screens)/ai-advisor" as any)}
-            activeOpacity={0.88}
-            style={{
-              position: "absolute",
-              bottom: 86,
-              right: 16,
-              backgroundColor: theme.accent,
-              borderRadius: 28,
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 12,
-              gap: 7,
-              shadowColor: "#000",
-              shadowOpacity: 0.28,
-              shadowRadius: 10,
-              shadowOffset: { width: 0, height: 4 },
-              elevation: 8,
-            }}
-          >
-            <Ionicons name="sparkles" size={18} color="#fff" />
-            <Text style={{ color: "#fff", fontWeight: "700", fontSize: 13 }}>Buscá con IA</Text>
-          </TouchableOpacity>
-
-          {/* FAB Preferencias */}
-          {user && (
-            <TouchableOpacity
-              onPress={() => setShowPrefsModal(true)}
-              activeOpacity={0.88}
-              style={{
-                position: "absolute",
-                bottom: 148,
-                right: 16,
-                width: 44,
-                height: 44,
-                borderRadius: 22,
-                backgroundColor: theme.card,
-                alignItems: "center",
-                justifyContent: "center",
-                borderWidth: 1.5,
-                borderColor: buyerPrefs && Object.keys(buyerPrefs).some(k => (buyerPrefs as any)[k]) ? theme.accent : theme.likeBoxBackground,
-                shadowColor: "#000",
-                shadowOpacity: 0.18,
-                shadowRadius: 8,
-                shadowOffset: { width: 0, height: 3 },
-                elevation: 6,
-              }}
-            >
-              <Ionicons
-                name="options-outline"
-                size={20}
-                color={buyerPrefs && Object.keys(buyerPrefs).some(k => (buyerPrefs as any)[k]) ? theme.accent : theme.textMuted}
-              />
-              {buyerPrefs && Object.keys(buyerPrefs).some(k => (buyerPrefs as any)[k]) && (
-                <View style={{
-                  position: "absolute", top: 6, right: 6,
-                  width: 8, height: 8, borderRadius: 4,
-                  backgroundColor: theme.accent,
-                  borderWidth: 1.5, borderColor: theme.card,
-                }} />
-              )}
-            </TouchableOpacity>
-          )}
-        </>
-      )}
+      <FiltersSheet
+        visible={filtersOpen}
+        onClose={() => setFiltersOpen(false)}
+        onClear={clearFilters}
+        canClear={hasActiveFilters || !!quick}
+        resultLabel={
+          loading || (hasMore && loadingMore) ? "Buscando…"
+          : displayVehicles.length === 0 ? "No hay autos así"
+          : `Ver ${displayVehicles.length}${hasMore ? "+" : ""} ${displayVehicles.length === 1 ? "auto" : "autos"}`
+        }
+        sort={{ label: "Ordenar por", value: sortBy, options: SORT_OPTIONS.map((s) => ({ value: s.key, label: s.label })), onChange: (v) => setSortBy(v as SortKey) }}
+        currency={{
+          label: "Precio",
+          value: filterCurrency ?? "",
+          options: [{ value: "", label: "Todos" }, { value: "ARS", label: "En pesos" }, { value: "USD", label: "En dólares" }],
+          onChange: (v) => { setFilterCurrency((v || undefined) as "ARS" | "USD" | undefined); setPriceMin(""); setPriceMax(""); },
+        }}
+        financing={{
+          label: "Financiación",
+          value: financingFilter,
+          options: [{ value: "all", label: "Todos" }, { value: "financed", label: "Con financiación" }, { value: "not_financed", label: "Sin financiación" }],
+          onChange: (v) => setFinancingFilter(v as typeof financingFilter),
+        }}
+        car={[
+          { key: "brand", label: "Marca", value: brandFilter, options: same(combinedMakes), onOpen: loadMakes, onChange: (v) => { setBrandFilter(v); setModelFilter(""); setModelsRemote([]); if (v) loadModels(v); } },
+          { key: "model", label: "Modelo", value: modelFilter, options: same(modelsRemote.length ? modelsRemote : DEFAULT_MODELS_BY_MAKE[brandFilter] || []), onChange: setModelFilter, disabledHint: brandFilter ? undefined : "Elegí la marca" },
+          { key: "yearMin", label: "Año desde", value: yearMin, options: same(years.map(String)), onOpen: loadYearFilterOptions, loading: yearFilterLoading, onChange: setYearMin },
+          { key: "yearMax", label: "Año hasta", value: yearMax, options: same(years.map(String)), onOpen: loadYearFilterOptions, loading: yearFilterLoading, onChange: setYearMax },
+        ]}
+        price={[
+          { key: "priceMin", label: "Precio desde", value: priceMin, options: steps(ACTIVE_PRICE_STEPS), onChange: setPriceMin, disabledHint: priceHint },
+          { key: "priceMax", label: "Precio hasta", value: priceMax, options: steps(ACTIVE_PRICE_STEPS), onChange: setPriceMax, disabledHint: priceHint },
+        ]}
+        rest={[
+          { key: "kmMin", label: "Km desde", value: kmMin, options: steps(KM_STEPS, " km"), onChange: setKmMin },
+          { key: "kmMax", label: "Km hasta", value: kmMax, options: steps(KM_STEPS.filter((k) => k > 0), " km"), onChange: setKmMax },
+          { key: "fuel", label: "Combustible", value: fuelFilter, options: same(["Nafta", "Diésel", "Híbrido", "Eléctrico", "GNC"]), onChange: setFuelFilter },
+          { key: "province", label: "Provincia", value: provinceFilter, options: same(PROVINCES), onChange: setProvinceFilter },
+        ]}
+      />
 
       {user && (
         <BuyerPreferencesModal

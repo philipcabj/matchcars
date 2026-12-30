@@ -1,18 +1,23 @@
 // app/(screens)/add-car.tsx
 import { CustomAlert } from "@/components/CustomAlert";
 import { DownloadAppBanner } from "@/components/DownloadAppBanner";
+import { PhotoEditor } from "@/components/PhotoEditor";
+import { PriceMeter } from "@/components/car/PriceMeter";
 import { SelectionModal } from "@/components/SelectionModal";
-import { WebContainer } from "@/components/WebContainer";
+import { GlowBackground } from "@/components/ui/GlowBackground";
 import { WebDealerAddCarForm } from "@/components/WebDealerAddCarForm";
+import { cardElevation } from "@/config/theme";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { notifyAdminNewVehicle } from "@/lib/admin-notifications";
-import { detectCar, detectLicensePlate, type BoundingBox } from "@/lib/ai";
 import { Analytics } from "@/lib/analytics";
 import { app, db, storage } from "@/lib/firebase";
 import { logger } from "@/lib/logger";
 import { analyzeMarketPrice } from "@/lib/pricing";
 import { evaluateListing } from "@/lib/listingQuality";
+import { money, roundPrice } from "@/lib/money";
+import { takePublishPrefill, type PublishPrefill } from "@/lib/pendingPublish";
+import { getPriceTag } from "@/lib/priceTag";
 import { evaluateVehicleRisk } from "@/lib/riskScoring";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { Ionicons } from "@expo/vector-icons";
@@ -23,220 +28,32 @@ import * as Updates from "expo-updates";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
+import { Image as ExpoImage } from "expo-image";
 import { useFocusEffect, useRouter } from "expo-router";
-import { takeGuidedPhotos } from "@/lib/cameraHandoff";
+import { SHOTS, takeGuidedPhotos } from "@/lib/cameraHandoff";
 import { addDoc, arrayUnion, collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, where } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytes, uploadBytesResumable, uploadString } from "firebase/storage";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardTypeOptions } from "react-native";
 import {
     ActivityIndicator,
+    BackHandler,
     Image,
     Keyboard,
+    KeyboardAvoidingView,
+    Modal,
     Platform,
+    Pressable,
     StyleSheet,
-    Text,
     TextInput,
     TouchableOpacity,
+    useWindowDimensions,
     View
 } from "react-native";
-import { Directions, Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
+import { Text } from "@/components/ui/Text";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
-import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { G, Path, Svg } from "react-native-svg";
-import { captureRef } from "react-native-view-shot";
 import { CAR_MODELS_AR } from "../../config/carModelsAr";
 import { BODY_TYPE_OPTIONS } from "../../config/bodyTypes";
-type InputProps = {
-  label: string;
-  value: string;
-  onChangeText: (text: string) => void;
-  keyboardType?: KeyboardTypeOptions;
-  placeholder?: string;
-  error?: string;
-  onBlur?: () => void;
-};
-
-const Input = ({
-  label,
-  value,
-  onChangeText,
-  keyboardType = "default",
-  placeholder,
-  error,
-  onBlur,
-}: InputProps) => {
-  const { theme } = useTheme();
-  const inputRef = useRef<TextInput>(null);
-  return (
-    <View style={{ marginBottom: 12 }}>
-      <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>
-        {label}
-      </Text>
-      <TextInput
-        ref={inputRef}
-        value={value}
-        onChangeText={(text) => {
-          onChangeText(text);
-        }}
-        onFocus={() => {}}
-        onBlur={onBlur}
-        keyboardType={keyboardType}
-        placeholder={placeholder}
-        placeholderTextColor={theme.textMuted}
-        blurOnSubmit={true}
-        returnKeyType={keyboardType === "numeric" || keyboardType === "number-pad" ? "done" : "next"}
-        onSubmitEditing={() => Keyboard.dismiss()}
-        autoCorrect={false}
-        autoCapitalize="none"
-        style={{
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: error ? theme.error || "#EF4444" : theme.likeBoxBackground,
-                  paddingHorizontal: 12,
-                  paddingVertical: 10,
-                  color: theme.inputText,
-                  backgroundColor: theme.inputBackground,
-                }}
-              />
-              {error && (
-                <Text style={{ color: theme.error || "#EF4444", fontSize: 12, marginTop: 4 }}>
-                  {error}
-                </Text>
-              )}
-    </View>
-  );
-}
-
-
-const StickerMask = ({
-  box,
-  onUpdate,
-  containerWidth,
-  containerHeight,
-  type = 'image',
-}: {
-  box: BoundingBox;
-  onUpdate: (newBox: BoundingBox) => void;
-  containerWidth: number;
-  containerHeight: number;
-  type?: 'image' | 'solid';
-}) => {
-  // Convert relative coordinates (0-1) to pixel values for the gesture handler
-  const x = useSharedValue(box.xmin * containerWidth);
-  const y = useSharedValue(box.ymin * containerHeight);
-  const w = useSharedValue((box.xmax - box.xmin) * containerWidth);
-  const h = useSharedValue((box.ymax - box.ymin) * containerHeight);
-
-  // Sync when props change (e.g. initial load or external update)
-  useEffect(() => {
-    if (containerWidth > 0 && containerHeight > 0) {
-      x.value = box.xmin * containerWidth;
-      y.value = box.ymin * containerHeight;
-      w.value = (box.xmax - box.xmin) * containerWidth;
-      h.value = (box.ymax - box.ymin) * containerHeight;
-    }
-  }, [box, containerWidth, containerHeight]);
-
-  const startX = useSharedValue(0);
-  const startY = useSharedValue(0);
-  const startW = useSharedValue(0);
-  const startH = useSharedValue(0);
-
-  const panGesture = Gesture.Pan()
-    .onStart(() => {
-      startX.value = x.value;
-      startY.value = y.value;
-    })
-    .onUpdate((e) => {
-      x.value = startX.value + e.translationX;
-      y.value = startY.value + e.translationY;
-    })
-    .onEnd(() => {
-      // Normalize back to 0-1 and update parent
-      const newBox = {
-        xmin: x.value / containerWidth,
-        ymin: y.value / containerHeight,
-        xmax: (x.value + w.value) / containerWidth,
-        ymax: (y.value + h.value) / containerHeight,
-      };
-      runOnJS(onUpdate)(newBox);
-    });
-
-  const pinchGesture = Gesture.Pinch()
-    .onStart(() => {
-      startW.value = w.value;
-      startH.value = h.value;
-      startX.value = x.value;
-      startY.value = y.value;
-    })
-    .onUpdate((e) => {
-      // Scale from center
-      const newW = startW.value * e.scale;
-      const newH = startH.value * e.scale;
-      
-      // Center adjustment
-      const dw = newW - startW.value;
-      const dh = newH - startH.value;
-      
-      w.value = newW;
-      h.value = newH;
-      x.value = startX.value - dw / 2;
-      y.value = startY.value - dh / 2;
-    })
-    .onEnd(() => {
-      const newBox = {
-        xmin: x.value / containerWidth,
-        ymin: y.value / containerHeight,
-        xmax: (x.value + w.value) / containerWidth,
-        ymax: (y.value + h.value) / containerHeight,
-      };
-      runOnJS(onUpdate)(newBox);
-    });
-    
-  // Combined gesture for simultaneous drag and resize (pinch)
-  const gesture = Gesture.Simultaneous(panGesture, pinchGesture);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    position: 'absolute',
-    left: x.value,
-    top: y.value,
-    width: w.value,
-    height: h.value,
-    transform: [{ translateX: 0 }, { translateY: 0 }], // Reset transform as we use left/top directly
-  }));
-
-  return (
-    <GestureDetector gesture={gesture}>
-      <Animated.View
-        style={[
-          animatedStyle,
-          {
-            justifyContent: 'center',
-            alignItems: 'center',
-            overflow: 'hidden',
-            borderRadius: 8,
-            borderWidth: 0, // No border for cleaner look
-            backgroundColor: '#000000', // Solid black to cover plate
-            zIndex: 100,
-          },
-        ]}
-      >
-        {type === 'image' && (
-          <Image
-            source={require('../../assets/images/icon.png')}
-            style={{ width: '100%', height: '100%' }}
-            resizeMode="stretch" // Stretch logo to completely cover the plate area
-          />
-        )}
-        {/* Resize handle hint */}
-        <View style={{ position: 'absolute', bottom: 4, right: 4, width: 12, height: 12, borderRadius: 6, backgroundColor: 'white', opacity: 0.8, borderWidth: 1, borderColor: '#ccc' }} />
-      </Animated.View>
-    </GestureDetector>
-  );
-};
-
 const DEFAULT_MODELS_BY_MAKE: Record<string, string[]> = {
   Toyota: ["Corolla", "Hilux", "Yaris", "Etios"],
   Volkswagen: ["Gol", "Polo", "Virtus", "T-Cross"],
@@ -251,29 +68,18 @@ const DEFAULT_MODELS_BY_MAKE: Record<string, string[]> = {
 };
 
 import { usePriceSuggestion } from "@/hooks/usePriceSuggestion";
-import { ShowroomBackgroundModal } from "@/components/ShowroomBackgroundModal";
-import { canUploadVideo, canUseAITools, canEnhancePhoto, getMaxCars, isDealerPlan } from "@/lib/planChecks";
+import { canUploadVideo, getMaxCars, isDealerPlan } from "@/lib/planChecks";
 import { CITY_OPTIONS_BY_PROVINCE, PROVINCES } from "@/config/locations";
+
+type Picker = "brand" | "model" | "version" | "year" | "fuel" | "gearbox" | "body" | "province" | "city" | "reason";
+type PhotoAsset = { uri?: string; shot?: string };
 
 export default function AddCarScreen() {
   const router = useRouter();
   const { user, agencyId, sellerProfile, refreshTrustLevel } = useAuth();
-  const { theme, themeName } = useTheme();
+  const { theme } = useTheme();
   const insets = useSafeAreaInsets();
-
-  // Al volver de la cámara guiada: la primera foto va de portada y el resto a
-  // la galería. Pasan por el mismo standardizeImage + upload que la galería.
-  useFocusEffect(
-    useCallback(() => {
-      const uris = takeGuidedPhotos();
-      if (!uris || uris.length === 0) return;
-      (async () => {
-        await uploadAssets([{ uri: uris[0] }], "cover");
-        if (uris.length > 1) await uploadAssets(uris.slice(1).map((uri) => ({ uri })), "gallery");
-      })();
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [])
-  );
+  const { width: windowWidth } = useWindowDimensions();
 
   if (Platform.OS === "web" && isDealerPlan(sellerProfile?.plan || "free")) {
     return <WebDealerAddCarForm />;
@@ -313,7 +119,7 @@ export default function AddCarScreen() {
   const defaultUserName =
     sellerProfile?.firstName && sellerProfile?.lastName
       ? `${sellerProfile.firstName} ${sellerProfile.lastName}`
-      : user?.displayName || user?.email || "Usuario";
+      : user?.displayName || "Usuario";
   const userName = isDealer && sellerProfile?.agencyName ? sellerProfile.agencyName : defaultUserName;
 
   const [brand, setBrand] = useState("");
@@ -325,7 +131,6 @@ export default function AddCarScreen() {
   const [km, setKm] = useState("");
   const [province, setProvince] = useState("");
   const [city, setCity] = useState("");
-  const [cityOpen, setCityOpen] = useState(false);
   const [citiesList, setCitiesList] = useState<string[]>([]);
 
   const [valuationResult, setValuationResult] = useState<{
@@ -336,6 +141,7 @@ export default function AddCarScreen() {
   const [coverImage, setCoverImage] = useState("");
   const [coverLocalUri, setCoverLocalUri] = useState<string>("");
   const [coverOriginalUri, setCoverOriginalUri] = useState<string>("");
+  const [coverShot, setCoverShot] = useState("");
   const [coverUploading, setCoverUploading] = useState<boolean>(false);
   const [coverProgress, setCoverProgress] = useState<number>(0);
 
@@ -343,130 +149,39 @@ export default function AddCarScreen() {
   const [videoUploading, setVideoUploading] = useState(false);
   const [videoProgress, setVideoProgress] = useState(0);
 
-  const [gallery, setGallery] = useState<{ localUri: string; originalUri?: string; base64?: string; url?: string; uploading: boolean; progress?: number }[]>([]);
-  const [editorVisible, setEditorVisible] = useState(false);
-  // Foto (ya subida) a la que se le está poniendo el fondo de concesionaria.
-  const [showroomPhoto, setShowroomPhoto] = useState<{ type: "cover" | "gallery"; index: number | null; url: string } | null>(null);
-  const [editorTarget, setEditorTarget] = useState<{ type: "cover" | "gallery"; index: number | null } | null>(null);
-  const [editorOriginalUri, setEditorOriginalUri] = useState<string | null>(null);
-  const [editorWorkingUri, setEditorWorkingUri] = useState<string | null>(null);
-  const [editorTab, setEditorTab] = useState<"basic" | "pro">("basic");
-  const [editorMode, setEditorMode] = useState<"standard" | "crop" | "draw" | "paint">("standard");
-  const [editorAutoMasks, setEditorAutoMasks] = useState<(BoundingBox & { type?: 'image' | 'solid' })[]>([]);
-  const [editorPaths, setEditorPaths] = useState<{ path: string; color: string; width: number }[]>([]);
-  const [currentPath, setCurrentPath] = useState<string | null>(null);
-  const activePath = useSharedValue("");
-  const [targetRatio, setTargetRatio] = useState<number>(1);
-  const [imageRatio, setImageRatio] = useState<number>(4 / 3);
-  const [editorLayout, setEditorLayout] = useState({ width: 0, height: 0 });
+  const [gallery, setGallery] = useState<{ localUri: string; originalUri?: string; base64?: string; url?: string; uploading: boolean; progress?: number; shot?: string }[]>([]);
 
-  useEffect(() => {
-    const uri = editorWorkingUri || editorOriginalUri;
-    if (uri) {
-      Image.getSize(uri, (w, h) => {
-        if (w && h) setImageRatio(w / h);
-      });
-    }
-  }, [editorWorkingUri, editorOriginalUri]);
-  const editorLayoutRef = useRef({ width: 0, height: 0 });
-  const [editorBusy, setEditorBusy] = useState(false);
-  const editorViewRef = useRef<View>(null); // For captureRef of the main editor view
-  
-  // Shared values for Crop Mode
-  const cropScale = useSharedValue(1);
-  const cropTranslateX = useSharedValue(0);
-  const cropTranslateY = useSharedValue(0);
-  const savedScale = useSharedValue(1);
-  const savedTranslateX = useSharedValue(0);
-  const savedTranslateY = useSharedValue(0);
-
-  const resetCropValues = () => {
-    cropScale.value = 1;
-    cropTranslateX.value = 0;
-    cropTranslateY.value = 0;
-    savedScale.value = 1;
-    savedTranslateX.value = 0;
-    savedTranslateY.value = 0;
-  };
-
-  const cropAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: cropTranslateX.value },
-      { translateY: cropTranslateY.value },
-      { scale: cropScale.value },
-    ],
-  }));
-
-  const cropGesture = Gesture.Simultaneous(
-    Gesture.Pinch()
-      .onUpdate((e) => {
-        cropScale.value = savedScale.value * e.scale;
-      })
-      .onEnd(() => {
-        savedScale.value = cropScale.value;
-      }),
-    Gesture.Pan()
-      .onUpdate((e) => {
-        cropTranslateX.value = savedTranslateX.value + e.translationX;
-        cropTranslateY.value = savedTranslateY.value + e.translationY;
-      })
-      .onEnd(() => {
-        savedTranslateX.value = cropTranslateX.value;
-        savedTranslateY.value = cropTranslateY.value;
-      })
+  // Al volver de la cámara guiada, las fotos siguen el mismo camino que las de la galería.
+  useFocusEffect(
+    useCallback(() => {
+      const photos = takeGuidedPhotos();
+      if (photos?.length) addPhotos(photos);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [coverLocalUri, coverImage, gallery.length, userId])
   );
-
-
+  const [editing, setEditing] = useState<{ type: "cover" | "gallery"; index: number } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [loadingAI, setLoadingAI] = useState(false);
   
   const [makesRemote, setMakesRemote] = useState<string[]>([]);
-  const [yearOpen, setYearOpen] = useState(false);
   type CarArItem = { make: string; model: string; versions?: string[] };
   const [modelsRemote, setModelsRemote] = useState<string[]>([]);
   const [versionsRemote, setVersionsRemote] = useState<string[]>([]);
-  const [brandOpen, setBrandOpen] = useState(false);
-  const [modelOpen, setModelOpen] = useState(false);
-  const [versionOpen, setVersionOpen] = useState(false);
-  const [provinceOpen, setProvinceOpen] = useState(false);
   const [fuelType, setFuelType] = useState("");
   const [gearbox, setGearbox] = useState("");
   const [bodyType, setBodyType] = useState("");
-  const [bodyTypeOpen, setBodyTypeOpen] = useState(false);
   // Sin formato forzado a propósito: hay patentes viejas (ABC123) y Mercosur
   // (AB123CD) en circulación — mismo criterio que el portal
   // (components/VehicleForm.tsx). Hace falta para el boleto de
   // compraventa/recibo de seña (Módulo A, portal) — antes quedaba "A
   // completar" en esos documentos legales porque nada la pedía acá.
   const [licensePlate, setLicensePlate] = useState("");
-  const [fuelOpen, setFuelOpen] = useState(false);
-  const [gearboxOpen, setGearboxOpen] = useState(false);
   const [acceptsFinancing, setAcceptsFinancing] = useState(false);
   
-  const [errors, setErrors] = useState<Record<string, string>>({});
-
-  const validateField = (field: string, value: string) => {
-    let error = "";
-    switch (field) {
-      case "price":
-        if (!value) error = "El precio es obligatorio.";
-        else if (isNaN(Number(value)) || Number(value) <= 0) error = "Precio inválido.";
-        break;
-      case "km":
-        if (value && (isNaN(Number(value)) || Number(value) < 0)) error = "Kilometraje inválido.";
-        break;
-    }
-    
-    setErrors(prev => {
-        const next = { ...prev };
-        if (error) next[field] = error;
-        else delete next[field];
-        return next;
-    });
-    return !error;
-  };
-  
+  const [step, setStep] = useState(0);
+  const [picking, setPicking] = useState<Picker | null>(null);
+  const [showMissing, setShowMissing] = useState(false);
   // History fields
   const [singleOwner, setSingleOwner] = useState(false);
   const [serviceRecords, setServiceRecords] = useState(false);
@@ -479,7 +194,6 @@ export default function AddCarScreen() {
   
   // New fields
   const [sellingReason, setSellingReason] = useState("");
-  const [sellingReasonOpen, setSellingReasonOpen] = useState(false);
   const [negotiablePrice, setNegotiablePrice] = useState(false);
   const [immediateDelivery, setImmediateDelivery] = useState(false);
   const [acceptsTradeIn, setAcceptsTradeIn] = useState(true); // Default true based on previous logic
@@ -496,38 +210,52 @@ export default function AddCarScreen() {
         km,
         version,
         price: parseFloat(String(price).replace(/[^\d]/g, "")) || undefined,
-        marketAvg: !priceSuggestion.loading && priceSuggestion.count > 0 ? priceSuggestion.avg : null,
+        marketAvg: !priceSuggestion.loading && priceSuggestion.count > 0 ? (priceSuggestion.source === "reference" ? priceSuggestion.max : priceSuggestion.avg) : null,
         fuelType,
         gearbox,
       }),
-    [coverImage, gallery, details, year, km, version, price, priceSuggestion.avg, priceSuggestion.count, priceSuggestion.loading, fuelType, gearbox]
+    [coverImage, gallery, details, year, km, version, price, priceSuggestion.avg, priceSuggestion.max, priceSuggestion.source, priceSuggestion.count, priceSuggestion.loading, fuelType, gearbox]
   );
 
   // Draft System
   const DRAFT_KEY = `@add_car_draft_${user?.uid || "anon"}`;
   const isRestoring = useRef(false);
+  const hasContent = !!brand || !!coverLocalUri || gallery.length > 0;
+
+  // El auto que se eligió en el tasador.
+  const applyPrefill = (car: PublishPrefill) => {
+    const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const makeName = MODELS_AR.find((x) => plain(x.make) === plain(car.brand))?.make || car.brand;
+    setBrand(makeName);
+    setModel(MODELS_AR.find((x) => x.make === makeName && plain(x.model) === plain(car.model))?.model || car.model);
+    setYear(car.year);
+    setVersion(car.version);
+    loadModels(makeName);
+  };
   
   // Load draft on mount
   useEffect(() => {
+    const prefill = takePublishPrefill();
     const checkDraft = async () => {
         try {
             const savedDraft = await AsyncStorage.getItem(DRAFT_KEY);
             if (savedDraft) {
                 const draft = JSON.parse(savedDraft);
                 // Basic validation to ensure draft isn't empty
-                if (!draft.brand && !draft.coverLocalUri) {
+                if (!draft.brand && !draft.coverLocalUri && !draft.gallery?.length) {
                    await AsyncStorage.removeItem(DRAFT_KEY);
+                   if (prefill) applyPrefill(prefill);
                    return;
                 }
 
                 showAlert(
-                    "Borrador encontrado",
-                    "Tenés una publicación sin terminar. ¿Querés continuarla?",
+                    "Tenés una publicación sin terminar",
+                    `${[draft.brand, draft.model, draft.year].filter(Boolean).join(" ") || "Un auto con fotos cargadas"}. ¿Querés seguirla o empezar de cero?`,
                     "info",
                     {
                         showCancel: true,
-                        confirmText: "Continuar",
-                        cancelText: "Descartar",
+                        confirmText: "Seguirla",
+                        cancelText: prefill ? `Publicar el ${prefill.model}` : "Empezar de cero",
                         onConfirm: () => {
                             logger.log("Restoring draft for user:", user?.uid);
                             isRestoring.current = true;
@@ -543,8 +271,12 @@ export default function AddCarScreen() {
                             setProvince(draft.province || "");
                             setCity(draft.city || "");
                             setCoverImage(draft.coverImage || "");
-                            setCoverLocalUri(draft.coverLocalUri || "");
-                            setGallery(draft.gallery || []);
+                            // Una subida cortada no sigue sola: queda con "Reintentar".
+                            setCoverLocalUri(draft.coverImage || draft.coverLocalUri || "");
+                            setCoverShot(draft.coverShot || "");
+                            setGallery((draft.gallery || []).map((g: any) => ({ ...g, localUri: g.url || g.localUri, originalUri: g.url || g.originalUri, uploading: false })));
+                            setLicensePlate(draft.licensePlate || "");
+                            setStep(draft.step || 0);
                             setFuelType(draft.fuelType || "");
                             setGearbox(draft.gearbox || "");
                             setBodyType(draft.bodyType || "");
@@ -575,15 +307,14 @@ export default function AddCarScreen() {
                             logger.log("Discarding draft...");
                             try {
                                 await AsyncStorage.removeItem(DRAFT_KEY);
-                                // Force UI update/reset if needed, though state is already empty
-                                showAlert("Borrador eliminado", "Se ha descartado el borrador anterior.", "info");
+                                if (prefill) applyPrefill(prefill);
                             } catch (e) {
                                 console.error("Error discarding draft:", e);
                             }
                         }
                     }
                 );
-            }
+            } else if (prefill) applyPrefill(prefill);
         } catch (e) {
             console.error("Error reading draft", e);
         }
@@ -592,39 +323,51 @@ export default function AddCarScreen() {
     Analytics.logStartPublication();
   }, [user?.uid]);
 
+  const saveDraft = async () => {
+    const draftData = {
+      brand, model, version, year, price, currency, km, province, city, licensePlate, step,
+      coverImage, coverLocalUri, coverShot, gallery, fuelType, gearbox, bodyType,
+      acceptsFinancing,
+      singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty, transferibleOnline,
+      details, sellingReason, negotiablePrice, immediateDelivery, acceptsTradeIn, tradeInWanted,
+      videoUri
+    };
+    try {
+      await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify(draftData));
+    } catch (e) {
+      console.error("Error saving draft", e);
+    }
+  };
+
   // Auto-save draft
   useEffect(() => {
     if (loading || isRestoring.current) return; // Don't save while publishing or restoring
     
-    // Only save if at least brand is selected to avoid empty drafts on initial load
-    if (!brand && !coverLocalUri) return;
-
-    const saveDraft = async () => {
-        const draftData = {
-            brand, model, version, year, price, currency, km, province, city,
-            coverImage, coverLocalUri, gallery, fuelType, gearbox, bodyType,
-            acceptsFinancing,
-            singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty, transferibleOnline,
-            details, sellingReason, negotiablePrice, immediateDelivery, acceptsTradeIn, tradeInWanted,
-            videoUri
-        };
-        try {
-            await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify(draftData));
-        } catch (e) {
-            console.error("Error saving draft", e);
-        }
-    };
+    if (!hasContent) return; // sin esto se guardaría un borrador vacío al abrir
 
     const timeout = setTimeout(saveDraft, 1000); // Debounce 1s
     return () => clearTimeout(timeout);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    brand, model, version, year, price, currency, km, province, city,
-    coverImage, coverLocalUri, gallery, fuelType, gearbox, bodyType,
+    brand, model, version, year, price, currency, km, province, city, licensePlate, step,
+    coverImage, coverLocalUri, coverShot, gallery, fuelType, gearbox, bodyType,
     acceptsFinancing,
     singleOwner, serviceRecords, vtvValid, papersUpToDate, warranty, transferibleOnline,
     details, sellingReason, negotiablePrice, immediateDelivery, acceptsTradeIn, tradeInWanted,
     videoUri
   ]);
+
+  // Botón atrás de Android: vuelve un paso antes de salir. Con el editor abierto lo maneja el editor.
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        if (editing || step === 0) return false;
+        setStep(step - 1);
+        return true;
+      });
+      return () => sub.remove();
+    }, [editing, step])
+  );
 
   // Clear draft on success (called in handlePublish)
   const clearDraft = async () => {
@@ -635,7 +378,6 @@ export default function AddCarScreen() {
     }
   };
 
-  const priceRef = useRef<TextInput>(null);
   const MODELS_AR: CarArItem[] = useMemo(() => Array.isArray(CAR_MODELS_AR) ? CAR_MODELS_AR : [], []);
 
   const [successAction, setSuccessAction] = useState<(() => void) | null>(null);
@@ -1078,51 +820,6 @@ export default function AddCarScreen() {
     return result.uri;
   }
 
-  // Reencuadra al ratio objetivo SIN acercar la imagen: siempre el rectángulo
-  // más grande del ratio pedido que entra en la foto original — solo se
-  // recorta el lado largo. La caja del auto (detección IA, normalizada 0-1)
-  // únicamente decide QUÉ franja conservar para no cortar el vehículo; nunca
-  // achica el recorte ni hace zoom. Devuelve null si la foto ya está en ratio.
-  //
-  // Antes esto recortaba a la caja detectada + 30% de margen, lo que en la
-  // práctica siempre acercaba el auto (las cajas de detección son ajustadas)
-  // — resultado: fotos publicadas con zoom inservible (varios casos
-  // reportados, publicaciones #127 y siguientes).
-  function computeReframeCrop(
-    box: BoundingBox | null,
-    width: number,
-    height: number,
-    targetRatio: number
-  ) {
-    const currentRatio = width / height;
-    if (Math.abs(currentRatio - targetRatio) <= 0.02) return null;
-
-    let cropW = width;
-    let cropH = height;
-    if (currentRatio > targetRatio) {
-      cropW = Math.round(height * targetRatio);
-    } else {
-      cropH = Math.round(width / targetRatio);
-    }
-
-    // Centro de la franja: centrado por defecto; si hay una caja confiable
-    // (el auto ocupa al menos el 15% del ancho y del alto), sobre el auto.
-    let cx = width / 2;
-    let cy = height / 2;
-    if (box) {
-      const bw = box.xmax - box.xmin;
-      const bh = box.ymax - box.ymin;
-      if (bw >= 0.15 && bh >= 0.15) {
-        cx = ((box.xmin + box.xmax) / 2) * width;
-        cy = ((box.ymin + box.ymax) / 2) * height;
-      }
-    }
-
-    const originX = Math.max(0, Math.min(Math.round(cx - cropW / 2), width - cropW));
-    const originY = Math.max(0, Math.min(Math.round(cy - cropH / 2), height - cropH));
-    return { originX, originY, width: cropW, height: cropH };
-  }
-
   // Prepara la foto para subir SIN tocar el encuadre: solo la achica (lado
   // largo 1600 px) y la comprime. Antes se recortaba a 4:3 acá y las fotos
   // seguían llegando con zoom (dic 2026), así que el recorte se sacó de la
@@ -1151,6 +848,11 @@ export default function AddCarScreen() {
       showAlert("Sesión requerida", "Iniciá sesión para subir fotos.", "info");
       return;
     }
+    const room = 8 - gallery.length + (coverLocalUri || coverImage ? 0 : 1);
+    if (type === "gallery" && room <= 0) {
+      showAlert("Ya están todas", "Podés cargar la portada y hasta 8 fotos más. Sacá alguna para sumar otra.", "info");
+      return;
+    }
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
       showAlert("Permiso requerido", "Necesitamos acceso a tus fotos.", "info");
@@ -1160,23 +862,48 @@ export default function AddCarScreen() {
       mediaTypes: ['images'],
       quality: 1,
       allowsMultipleSelection: type === "gallery",
-      selectionLimit: type === "gallery" ? Math.max(1, 8 - gallery.length) : 1,
+      selectionLimit: type === "gallery" ? room : 1,
+      orderedSelection: true,
     });
     if (res.canceled) return;
-    const assets = type === "gallery" ? (res.assets || []) : (res.assets || []).slice(0, 1);
-    await uploadAssets(assets, type);
+    const assets = res.assets || [];
+    if (type === "cover") await uploadAssets(assets.slice(0, 1), "cover");
+    else await addPhotos(assets);
+  }
+
+  // Si todavía no hay portada, la primera foto va de portada y el resto a la galería.
+  async function addPhotos(assets: PhotoAsset[]) {
+    const needsCover = !coverLocalUri && !coverImage;
+    const rest = needsCover ? assets.slice(1) : assets;
+    await Promise.all([
+      needsCover ? uploadAssets(assets.slice(0, 1), "cover") : null,
+      rest.length > 0 ? uploadAssets(rest, "gallery") : null,
+    ]);
   }
 
   // Sube un lote de imágenes (de la galería o de la cámara guiada). Cada una
   // pasa por standardizeImage (solo achica y comprime, sin recortar) antes de subir.
-  async function uploadAssets(assets: { uri?: string }[], type: "cover" | "gallery") {
-    const baseIndex = gallery.length;
-    let localIdx = 0;
+  async function uploadAssets(assets: PhotoAsset[], type: "cover" | "gallery") {
+    let batch = assets.filter((a): a is PhotoAsset & { uri: string } => !!a?.uri);
+    if (type === "gallery") {
+      const room = Math.max(0, 8 - gallery.length);
+      if (batch.length > room) showAlert("Límite de fotos", "Entran la portada y 8 fotos más: las últimas quedaron afuera.", "info");
+      batch = batch.slice(0, room);
+      // Se muestran todas desde el principio: así no se puede publicar con el lote a medio subir.
+      setGallery((prev) => [...prev, ...batch.map((a) => ({ localUri: a.uri, originalUri: a.uri, uploading: true, progress: 0, shot: a.shot }))]);
+    } else if (batch[0]) {
+      setCoverImage("");
+      setCoverLocalUri(batch[0].uri);
+      setCoverShot(batch[0].shot || "");
+      setCoverUploading(true);
+      setCoverProgress(0);
+    }
 
-    for (const asset of assets) {
-      if (!asset?.uri) continue;
-
+    for (const asset of batch) {
       let uri = asset.uri;
+      // Por dirección y no por posición: mientras suben se pueden sacar otras fotos.
+      const update = (from: string, change: Partial<(typeof gallery)[number]>) =>
+        setGallery((prev) => prev.map((g) => (g.localUri === from ? { ...g, ...change } : g)));
       try {
           // Achica y comprime sin tocar el encuadre
           uri = await standardizeImage(uri);
@@ -1204,6 +931,8 @@ export default function AddCarScreen() {
         blob = blob as Blob;
       } catch {
         showAlert("Error", "No se pudo procesar la imagen.", "error");
+        if (type === "cover") setCoverUploading(false);
+        else update(asset.uri, { uploading: false });
         continue;
       }
       const filename = `${Date.now()}_${Math.floor(Math.random() * 1e6)}.jpg`;
@@ -1213,8 +942,6 @@ export default function AddCarScreen() {
       if (type === "cover") {
         setCoverOriginalUri(uri);
         setCoverLocalUri(uri);
-        setCoverUploading(true);
-        setCoverProgress(0);
         try {
           // console.log("user in upload", user?.uid);
           
@@ -1234,38 +961,19 @@ export default function AddCarScreen() {
             customData: e?.customData,
             full: JSON.stringify(e, null, 2),
           });
-          const code = e?.code || "storage/unknown";
-          const srv = e?.customData?.serverResponse;
-          showAlert(
-            "Error",
-            srv
-              ? `No se pudo subir la portada (${code}).`
-              : `No se pudo subir la portada (${code}).`,
-            "error"
-          );
+          showAlert("No se pudo subir una foto", "Revisá la conexión y tocá Reintentar sobre la foto.", "error");
         } finally {
           setCoverUploading(false);
         }
       } else {
-        if (gallery.length >= 8) {
-          showAlert("Límite de galería", "Podés agregar hasta 8 fotos.", "info");
-          break;
-        }
-        const idx = baseIndex + localIdx;
-        setGallery((prev) => [...prev, { localUri: uri, originalUri: uri, uploading: true, progress: 0 }]);
+        update(asset.uri, { localUri: uri, originalUri: uri });
         try {
-          const url = await uploadImage(storageRef, blob!, undefined, (p) => {
-            setGallery((prev) => prev.map((g, i) => (i === idx ? { ...g, progress: p } : g)));
-          }, path);
-          setGallery((prev) => prev.map((g, i) => (i === idx ? { ...g, url, uploading: false, progress: 100 } : g)));
-        } catch (e: any) {
-          // console.error("upload gallery error", e?.code, e?.message, e?.customData);
-          const code = e?.code || "storage/unknown";
-          const srv = e?.customData?.serverResponse;
-          showAlert("Error", srv ? `No se pudo subir una imagen (${code})` : `No se pudo subir una imagen (${code}).`, "error");
-          setGallery((prev) => prev.map((g, i) => (i === idx ? { ...g, uploading: false, progress: 0 } : g)));
+          const url = await uploadImage(storageRef, blob!, undefined, (p) => update(uri, { progress: p }), path);
+          update(uri, { url, uploading: false, progress: 100 });
+        } catch {
+          showAlert("No se pudo subir una foto", "Revisá la conexión y tocá Reintentar sobre la foto.", "error");
+          update(uri, { uploading: false, progress: 0 });
         }
-        localIdx++;
       }
     }
   }
@@ -1274,7 +982,7 @@ export default function AddCarScreen() {
     const item = gallery[index];
     if (!item || item.url || item.uploading) return;
     try {
-      setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, uploading: true, progress: 0 } : g)));
+      setGallery((prev) => prev.map((g) => (g.localUri === item.localUri ? { ...g, uploading: true, progress: 0 } : g)));
       const blob = await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.onload = function () {
@@ -1292,11 +1000,11 @@ export default function AddCarScreen() {
       const storageRef = ref(storage, path);
       
       const url = await uploadImage(storageRef, blob, undefined, (p) => {
-        setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, progress: p } : g)));
+        setGallery((prev) => prev.map((g) => (g.localUri === item.localUri ? { ...g, progress: p } : g)));
       }, path);
-      setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, url, uploading: false, progress: 100 } : g)));
+      setGallery((prev) => prev.map((g) => (g.localUri === item.localUri ? { ...g, url, uploading: false, progress: 100 } : g)));
     } catch {
-      setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, uploading: false, progress: 0 } : g)));
+      setGallery((prev) => prev.map((g) => (g.localUri === item.localUri ? { ...g, uploading: false, progress: 0 } : g)));
       showAlert("Error", "No se pudo reintentar la subida.", "error");
     }
   }
@@ -1305,6 +1013,7 @@ export default function AddCarScreen() {
     setCoverImage("");
     setCoverLocalUri("");
     setCoverOriginalUri("");
+    setCoverShot("");
     setCoverProgress(0);
   };
 
@@ -1322,27 +1031,12 @@ export default function AddCarScreen() {
     });
   }
 
-  async function cropBottomStrip(uri: string, ratio = 0.82) {
-    const { width, height } = await getImageSize(uri);
-    const cropH = Math.round(height * ratio);
-    const actions: any[] = [{ crop: { originX: 0, originY: 0, width, height: cropH } }];
-    const result = await ImageManipulator.manipulateAsync(uri, actions, {
-      compress: 0.9,
-      format: ImageManipulator.SaveFormat.JPEG,
-    });
-    return result.uri;
-  }
-
-  async function rotateImage(uri: string, deg: number) {
-    const result = await ImageManipulator.manipulateAsync(uri, [{ rotate: deg }, { resize: { width: 1200 } }], { compress: 0.82, format: ImageManipulator.SaveFormat.JPEG });
-    return ensureMaxSize(result.uri);
-  }
-
   function scheduleCoverUpload(uri: string) {
     if (!user) return;
     const filename = `${Date.now()}_${Math.floor(Math.random() * 1e6)}.jpg`;
     const path = `uploads/${userId}/${filename}`;
     const storageRef = ref(storage, path);
+    setCoverImage(""); // si falla, no se publica la versión sin editar (puede mostrar la patente)
     setCoverUploading(true);
     setCoverProgress(0);
     (async () => {
@@ -1374,7 +1068,7 @@ export default function AddCarScreen() {
     const filename = `${Date.now()}_${Math.floor(Math.random() * 1e6)}.jpg`;
     const path = `uploads/${userId}/${filename}`;
     const storageRef = ref(storage, path);
-    setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, uploading: true, progress: 0 } : g)));
+    setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, localUri: uri, url: undefined, uploading: true, progress: 0 } : g)));
     (async () => {
       try {
         const blob = await new Promise((resolve, reject) => {
@@ -1394,641 +1088,46 @@ export default function AddCarScreen() {
           blob,
           undefined,
           (p) => {
-            setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, progress: p } : g)));
+            setGallery((prev) => prev.map((g) => (g.localUri === uri ? { ...g, progress: p } : g)));
           },
           path
         );
-        setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, url, uploading: false, progress: 100 } : g)));
+        setGallery((prev) => prev.map((g) => (g.localUri === uri ? { ...g, url, uploading: false, progress: 100 } : g)));
       } catch {
-        setGallery((prev) => prev.map((g, i) => (i === index ? { ...g, uploading: false, progress: 0 } : g)));
+        setGallery((prev) => prev.map((g) => (g.localUri === uri ? { ...g, uploading: false, progress: 0 } : g)));
         showAlert("Error", "No se pudo subir la imagen editada.", "error");
       }
     })();
   }
 
-  async function openPhotoEditor(type: "cover" | "gallery", index?: number) {
-    // Reset editor states for a clean start
-    setEditorBusy(false);
-    setEditorAutoMasks([]);
-    setEditorPaths([]);
-    setCurrentPath(null);
-    setEditorMode("standard");
-    
-    if (type === "cover") {
-      const base = coverOriginalUri || coverLocalUri || coverImage;
-      if (!base) {
-        showAlert("Sin portada", "Primero subí una foto de portada.", "info");
-        return;
-      }
-      setEditorTarget({ type: "cover", index: null });
-      setEditorOriginalUri(base);
-      setEditorWorkingUri(base);
-      const { width, height } = await getImageSize(base);
-      setImageRatio(width / height);
-      setEditorTab("basic");
-      setEditorVisible(true);
-      return;
-    }
-    const item = typeof index === "number" ? gallery[index] : undefined;
-    if (!item) return;
-    const base = item.originalUri || item.localUri || item.url;
-    if (!base) return;
-    setEditorTarget({ type: "gallery", index: index ?? 0 });
-    setEditorOriginalUri(base);
-    setEditorWorkingUri(base);
-    const { width, height } = await getImageSize(base);
-    setImageRatio(width / height);
-    setEditorTab("basic");
-    setEditorVisible(true);
-  }
+  const editedItem = editing?.type === "gallery" ? gallery[editing.index] : null;
+  const editingUri = !editing ? "" : editing.type === "cover" ? coverOriginalUri || coverLocalUri || coverImage : editedItem?.originalUri || editedItem?.localUri || editedItem?.url || "";
 
-  function closePhotoEditor() {
-    setEditorVisible(false);
-    setEditorTarget(null);
-    setEditorOriginalUri(null);
-    setEditorWorkingUri(null);
-    setEditorBusy(false);
-  }
-
-  async function applyEditorAction(
-    action: "rotateLeft" | "rotateRight" | "crop1x1" | "crop4x3" | "crop16x9" | "hidePlate" | "reset" | "cropFree"
-  ) {
-    if (!editorOriginalUri && !editorWorkingUri) return;
-    if (action === "reset") {
-      if (editorOriginalUri) {
-        setEditorWorkingUri(editorOriginalUri);
-        const { width, height } = await getImageSize(editorOriginalUri);
-        setImageRatio(width / height);
-        setEditorAutoMasks([]);
-        setEditorPaths([]);
-        setCurrentPath(null);
-        setEditorMode("standard");
-      }
-      return;
-    }
-
-    setEditorBusy(true);
-    try {
-      if (action === "rotateLeft" || action === "rotateRight") {
-        const base = editorOriginalUri || editorWorkingUri;
-        if (!base) return;
-        const deg = action === "rotateLeft" ? -90 : 90;
-        const rotated = await rotateImage(base, deg);
-        setEditorOriginalUri(rotated);
-        setEditorWorkingUri(rotated);
-        const { width, height } = await getImageSize(rotated);
-        setImageRatio(width / height);
-        return;
-      }
-
-      const baseForCrop = editorWorkingUri || editorOriginalUri;
-      if (!baseForCrop) return;
-
-      const enterCropMode = async (ratio: number, uri: string) => {
-        const { width, height } = await getImageSize(uri);
-        setTargetRatio(ratio);
-        setImageRatio(width / height);
-        resetCropValues();
-        setEditorMode("crop");
-      };
-
-      if (action === "crop1x1") {
-        await enterCropMode(1, baseForCrop);
-        return;
-      } else if (action === "crop4x3") {
-        await enterCropMode(4 / 3, baseForCrop);
-        return;
-      } else if (action === "crop16x9") {
-        await enterCropMode(16 / 9, baseForCrop);
-        return;
-      } else if (action === "cropFree") {
-        const { width, height } = await getImageSize(baseForCrop);
-        await enterCropMode(width / height, baseForCrop);
-        return;
-      } else if (action === "hidePlate") {
-        // Switch to paint mode for manual finger drawing
-        const base = editorWorkingUri || editorOriginalUri;
-        if (base) {
-            const { width, height } = await getImageSize(base);
-            setImageRatio(width / height);
-        }
-        
-        setEditorMode("paint");
-        setEditorBusy(false);
-        return;
-      }
-      
-      if (action === "reset") {
-        if (editorOriginalUri) {
-          // Reset to the absolute original image before any edits
-          setEditorWorkingUri(editorOriginalUri);
-          const { width, height } = await getImageSize(editorOriginalUri);
-          setImageRatio(width / height);
-          setEditorAutoMasks([]);
-          setEditorPaths([]);
-          setCurrentPath(null);
-          setEditorMode("standard");
-        }
-        return;
-      }
-    } finally {
-      setEditorBusy(false);
-    }
-  }
-
-  async function performCrop() {
-    const uri = editorWorkingUri || editorOriginalUri;
-    if (!uri) return;
-    setEditorBusy(true);
-    
-    try {
-      const { width: origW, height: origH } = await getImageSize(uri);
-      
-      // Calculate crop rectangle based on scale and translation
-      // The viewport size depends on the container and targetRatio.
-      // We assume container matches editorLayoutRef.current
-      const containerW = editorLayoutRef.current.width;
-      const containerH = editorLayoutRef.current.height;
-      if (!containerW || !containerH) throw new Error("No layout");
-
-      // Calculate Viewport Size (fitting targetRatio in container)
-      let vw, vh;
-      if (containerW / containerH > targetRatio) {
-        // Container is wider than target -> Height is constraint
-        vh = containerH;
-        vw = vh * targetRatio;
-      } else {
-        // Container is taller than target -> Width is constraint
-        vw = containerW;
-        vh = vw / targetRatio;
-      }
-      
-      // Calculate Rendered Image Size (Cover logic inside Viewport)
-      // Since we changed resizeMode to "cover", the image fills the viewport.
-      
-      const imgRatio = origW / origH;
-      let iw, ih;
-      
-      if (imgRatio > targetRatio) {
-        // Wider image in narrower box. Cover -> Fit Height.
-        ih = vh;
-        iw = ih * imgRatio;
-      } else {
-        // Taller image in wider box. Cover -> Fit Width.
-        iw = vw;
-        ih = iw / imgRatio;
-      }
-
-      // Center the image in the viewport (it's "contain", so there might be empty space)
-      // BUT if user zooms in, we crop what's visible in the viewport.
-      // The image is centered in the viewport by default flex layout? 
-      // Yes, "justifyContent: center, alignItems: center" on parent view.
-      // So image center aligns with viewport center.
-
-      // Get transforms from shared values
-      const s = cropScale.value;
-      const tx = cropTranslateX.value;
-      const ty = cropTranslateY.value;
-      
-      // Calculate Rendered Image Rect in Viewport Coords
-      // Center of image is at Viewport Center + Translation
-      const cx = vw / 2 + tx;
-      const cy = vh / 2 + ty;
-      
-      // Top-Left of Rendered Image
-      const renderedX = cx - (iw * s) / 2;
-      const renderedY = cy - (ih * s) / 2;
-      
-      // Crop Rect is the Viewport (0,0 to vw,vh) relative to the Rendered Image
-      // We want to know which part of the IMAGE is under the Viewport.
-      
-      // Image space coord = (Viewport coord - Rendered Image Origin) / Scale
-      let cropX_rel = (0 - renderedX) / s;
-      let cropY_rel = (0 - renderedY) / s;
-      let cropW_rel = vw / s;
-      let cropH_rel = vh / s;
-      
-      // Map to Original Image Pixels
-      // scaleFactor = origW / iw (how many original pixels per rendered pixel at scale 1)
-      const scaleFactor = origW / iw;
-      
-      let finalX = cropX_rel * scaleFactor;
-      let finalY = cropY_rel * scaleFactor;
-      let finalW = cropW_rel * scaleFactor;
-      let finalH = cropH_rel * scaleFactor;
-      
-      // Handle "contain" empty space (black bars)
-      // If the image is smaller than viewport in some dimension (due to "contain"), 
-      // cropX_rel might be negative (viewport starts before image).
-      // We should clamp to 0.
-      // But if we clamp to 0, we lose the aspect ratio of the crop?
-      // No, ImageManipulator crops the IMAGE. It doesn't add black bars.
-      // If we ask for crop outside image, it might fail or clamp.
-      // If user wants 16:9 but image is 4:3 and fits inside, 
-      // the result will be the 4:3 image? 
-      // NO. The user sees black bars. They expect the result to be 16:9 (with black bars?).
-      // ImageManipulator crop doesn't add padding.
-      // If we want to support adding black bars, we need more complex logic (resize canvas).
-      // BUT, usually "Crop" means "Cut".
-      // If user selects 16:9 and zooms out so image is small, 
-      // we probably just want to cut what is visible of the image?
-      // OR does the user expect the black bars to be part of the saved image?
-      // Given "FotoLab" context, usually we want the result to match the target ratio.
-      // BUT ImageManipulator can't add background easily without base64 or complex actions.
-      // Let's assume we just crop the INTERSECTION of the image and the viewport.
-      // So if the viewport goes outside, we clamp.
-      // The resulting image might NOT be 16:9 if we clamp.
-      // This is a trade-off. 
-      // To strictly enforce 16:9, we'd need to resize/pad.
-      // Let's stick to Clamping for now, but ensure the calculation is correct for "contain".
-      
-      finalX = Math.max(0, finalX);
-      finalY = Math.max(0, finalY);
-      
-      // If finalX was negative, it means we cut off the left empty space.
-      // We must also adjust the width.
-      // original calculation: finalW = vw / s * scaleFactor
-      // If we clamped X, effectively we reduced the width from the left.
-      // But let's just use the clamp logic at the end.
-      
-      if (finalX + finalW > origW) finalW = origW - finalX;
-      if (finalY + finalH > origH) finalH = origH - finalY;
-      
-      // Safety check
-      if (finalW <= 0 || finalH <= 0) {
-          // Fallback to center crop if something went wrong
-          // or just return original
-           logger.warn("Invalid crop dimensions", finalX, finalY, finalW, finalH);
-           finalX = 0; finalY = 0; finalW = origW; finalH = origH;
-      }
-      
-      const actions: any[] = [{ crop: { originX: finalX, originY: finalY, width: finalW, height: finalH } }];
-      const result = await ImageManipulator.manipulateAsync(uri, actions, {
-        compress: 0.9,
-        format: ImageManipulator.SaveFormat.JPEG,
-      });
-      
-      setEditorWorkingUri(result.uri);
-      setImageRatio(result.width / result.height);
-      setEditorMode("standard");
-      
-    } catch (e) {
-      console.error(e);
-      showAlert("Error", "No se pudo recortar la imagen.", "error");
-    } finally {
-      setEditorBusy(false);
-    }
-  }
-
-
-
-  async function persistEditorImage() {
-    if (!editorTarget || !editorWorkingUri) return;
-
-    let finalUri = editorWorkingUri;
-
-    // If we have stickers or paths active, we must "bake" them into a new image file
-    // before persisting to the gallery/cover state.
-    if (((editorMode === "draw" && editorAutoMasks.length > 0) || (editorMode === "paint" && editorPaths.length > 0)) && editorViewRef.current) {
-        try {
-            setEditorBusy(true);
-            // Give a tiny bit of time for the UI to settle if needed
-            await new Promise(resolve => setTimeout(resolve, 50));
-            
-            const captured = await captureRef(editorViewRef, {
-                format: "jpg",
-                quality: 0.9,
-                result: "tmpfile",
-            });
-            finalUri = captured;
-            setEditorWorkingUri(captured);
-            // Once baked, we can clear masks and paths so they don't double up if edited again
-            setEditorAutoMasks([]); 
-            setEditorPaths([]);
-            setCurrentPath(null);
-            setEditorMode("standard");
-        } catch (e) {
-            console.error("Error capturing stickers:", e);
-            showAlert("Error", "No se pudo procesar la imagen con las marcas.", "error");
-            return;
-        } finally {
-            setEditorBusy(false);
-        }
-    }
-
-    if (editorTarget.type === "cover") {
-      setCoverOriginalUri(finalUri);
-      setCoverLocalUri(finalUri);
-      setEditorPaths([]);
-      setCurrentPath(null);
-      scheduleCoverUpload(finalUri);
+  function saveEditedPhoto(uri: string) {
+    if (!editing) return;
+    if (editing.type === "cover") {
+      setCoverOriginalUri(uri);
+      setCoverLocalUri(uri);
+      scheduleCoverUpload(uri);
     } else {
-      const idx = editorTarget.index;
-      if (idx == null) return;
-      
-      setGallery((prev) =>
-        prev.map((g, i) =>
-          i === idx ? { ...g, originalUri: finalUri, localUri: finalUri } : g
-        )
-      );
-      setEditorPaths([]);
-      setCurrentPath(null);
-      scheduleGalleryUpload(idx, finalUri);
+      setGallery((prev) => prev.map((g, i) => (i === editing.index ? { ...g, originalUri: uri } : g)));
+      scheduleGalleryUpload(editing.index, uri);
     }
   }
 
-  async function savePhotoEditor() {
-    if (editorTarget && editorWorkingUri) {
-       await persistEditorImage();
-    }
-    closePhotoEditor();
-  }
-
-  const handleNextImage = async () => {
-    if (!editorTarget || editorTarget.type !== "gallery" || editorTarget.index === null) return;
-    
-    // Save current progress if edited or has stickers
-    if (editorOriginalUri !== editorWorkingUri || editorAutoMasks.length > 0) {
-       await persistEditorImage();
-    }
-    
-    const nextIdx = editorTarget.index + 1;
-    if (nextIdx < gallery.length) {
-        // Reset editor state
-        setEditorMode("standard");
-        setEditorAutoMasks([]);
-        setEditorPaths([]);
-        setCurrentPath(null);
-        setEditorTab("basic");
-        setEditorBusy(false);
-        
-        // Open next
-        const nextItem = gallery[nextIdx];
-        const base = nextItem.originalUri || nextItem.localUri || nextItem.url;
-        if (base) {
-            setEditorTarget({ type: "gallery", index: nextIdx });
-            setEditorOriginalUri(base);
-            setEditorWorkingUri(base);
-        }
-    }
-  };
-
-  const handlePrevImage = async () => {
-    if (!editorTarget || editorTarget.type !== "gallery" || editorTarget.index === null) return;
-    
-    // Save current progress if edited or has stickers
-    if (editorOriginalUri !== editorWorkingUri || editorAutoMasks.length > 0) {
-       await persistEditorImage();
-    }
-    
-    const prevIdx = editorTarget.index - 1;
-    if (prevIdx >= 0) {
-        // Reset editor state
-        setEditorMode("standard");
-        setEditorAutoMasks([]);
-        setEditorPaths([]);
-        setCurrentPath(null);
-        setEditorTab("basic");
-        setEditorBusy(false);
-        
-        // Open prev
-        const prevItem = gallery[prevIdx];
-        const base = prevItem.originalUri || prevItem.localUri || prevItem.url;
-        if (base) {
-            setEditorTarget({ type: "gallery", index: prevIdx });
-            setEditorOriginalUri(base);
-            setEditorWorkingUri(base);
-        }
-    }
-  };
-
-  const swipeGesture = Gesture.Race(
-    Gesture.Fling()
-      .direction(Directions.LEFT)
-      .onEnd(() => {
-        runOnJS(handleNextImage)();
-      }),
-    Gesture.Fling()
-      .direction(Directions.RIGHT)
-      .onEnd(() => {
-        runOnJS(handlePrevImage)();
-      })
-  );
-
-  const finishPaint = (path: string) => {
-    setEditorPaths((prev) => [...prev, { path, color: "#000000", width: 20 }]);
-    setCurrentPath(null);
-  };
-
-  const paintGesture = Gesture.Pan()
-    .onStart((e) => {
-      if (editorMode !== "paint") return;
-      activePath.value = `M${e.x},${e.y}`;
-      runOnJS(setCurrentPath)(activePath.value);
-    })
-    .onUpdate((e) => {
-      if (editorMode !== "paint") return;
-      activePath.value = `${activePath.value} L${e.x},${e.y}`;
-      runOnJS(setCurrentPath)(activePath.value);
-    })
-    .onEnd(() => {
-      if (editorMode !== "paint" || !activePath.value) return;
-      runOnJS(finishPaint)(activePath.value);
-      activePath.value = "";
-    });
-
-  // "Fondo de concesionaria" (solo planes pagos; el servidor lo vuelve a
-  // validar). Trabaja sobre la foto ya subida, no la copia local del editor.
-  function openShowroomBackground() {
-    if (!editorTarget) return;
-    const plan = sellerProfile?.plan || "free";
-    if (plan === "free") {
-      showAlert("Función para agencias", "El fondo de concesionaria está incluido en los planes pagos.", "info", () => router.push("/(screens)/subscribe"));
-      return;
-    }
-    const url = editorTarget.type === "cover" ? coverImage : gallery[editorTarget.index ?? -1]?.url;
-    const edited = editorOriginalUri !== editorWorkingUri || editorAutoMasks.length > 0 || editorPaths.length > 0;
-    if (!url || /^(file|data|blob|content|ph):/.test(url)) {
-      showAlert("Esperá un momento", "La foto todavía se está subiendo. Probá de nuevo en unos segundos.", "info");
-      return;
-    }
-    if (edited) {
-      showAlert("Guardá los cambios primero", "Guardá la foto editada y volvé a abrirla para ponerle el fondo de concesionaria.", "info");
-      return;
-    }
-    setShowroomPhoto({ type: editorTarget.type, index: editorTarget.index, url });
-  }
-
-  function applyShowroomPhoto(newUrl: string) {
-    if (!showroomPhoto) return;
-    if (showroomPhoto.type === "cover") {
-      setCoverImage(newUrl);
-      setCoverLocalUri(newUrl);
-      setCoverOriginalUri(newUrl);
+  // Fondo de concesionaria: la foto nueva ya viene subida.
+  function replaceEditedPhoto(url: string) {
+    if (!editing) return;
+    if (editing.type === "cover") {
+      setCoverImage(url);
+      setCoverLocalUri(url);
+      setCoverOriginalUri(url);
     } else {
-      const idx = showroomPhoto.index;
-      setGallery((prev) =>
-        prev.map((g, i) => (i === idx ? { ...g, url: newUrl, localUri: newUrl, originalUri: newUrl, uploading: false } : g))
-      );
+      setGallery((prev) => prev.map((g, i) => (i === editing.index ? { ...g, url, localUri: url, originalUri: url, uploading: false } : g)));
     }
-    closePhotoEditor();
+    setEditing(null);
   }
 
-  async function handleProEditorAction(action: "blurPlate" | "enhance") {
-    const plan = sellerProfile?.plan || "free";
-
-    const allowed = action === "blurPlate" ? canUseAITools(plan) : canEnhancePhoto(plan);
-    if (!allowed) {
-      showAlert(
-        "Función Premium",
-        action === "blurPlate"
-          ? "Tapar la patente automáticamente es exclusivo para usuarios PRO Plus o superiores."
-          : "Mejorar el encuadre de la foto con IA es exclusivo para usuarios con plan pago.",
-        "info",
-        () => router.push("/(screens)/subscribe")
-      );
-      return;
-    }
-
-    setEditorBusy(true);
-    try {
-      const uri = editorWorkingUri || editorOriginalUri;
-      if (!uri) return;
-
-      // Normalize image orientation and size for AI
-      // This ensures AI sees the image exactly as displayed (rotated correctly)
-      const normalized = await ImageManipulator.manipulateAsync(
-        uri, 
-        [{ resize: { width: 2048 } }], // Resize to reasonable max width to speed up and fix orientation
-        { format: ImageManipulator.SaveFormat.JPEG, compress: 0.9 }
-      );
-      
-      // Update working URI to the normalized one so the user sees the correct orientation
-      // This is crucial for the mask coordinates to match the display
-      setEditorWorkingUri(normalized.uri);
-      setImageRatio(normalized.width / normalized.height);
-      const workingUri = normalized.uri;
-      const width = normalized.width;
-      const height = normalized.height;
-
-      const base64 = await FileSystem.readAsStringAsync(workingUri, { encoding: "base64" });
-
-      if (action === "blurPlate") {
-        // Step 1: Detect the car first to narrow down the search area for the plate
-        // This significantly improves accuracy by removing background noise
-        const carResult = await detectCar(base64);
-        let aiResult;
-        
-        if (carResult.success && carResult.box) {
-            // Step 2: Crop to the car area and detect plate within it
-            const carBox = carResult.box;
-             const carCrop = await ImageManipulator.manipulateAsync(
-                 workingUri,
-                 [{ crop: { 
-                     originX: Math.max(0, Math.floor(carBox.xmin * width)), 
-                     originY: Math.max(0, Math.floor(carBox.ymin * height)), 
-                     width: Math.max(1, Math.floor((carBox.xmax - carBox.xmin) * width)), 
-                     height: Math.max(1, Math.floor((carBox.ymax - carBox.ymin) * height)) 
-                 }}],
-                 { format: ImageManipulator.SaveFormat.JPEG, compress: 0.9 }
-             );
-            
-            const carBase64 = await FileSystem.readAsStringAsync(carCrop.uri, { encoding: "base64" });
-            const plateInCarResult = await detectLicensePlate(carBase64);
-            
-            if (plateInCarResult.success && plateInCarResult.box) {
-                // Map coordinates back to the full image
-                const pBox = plateInCarResult.box;
-                aiResult = {
-                    success: true,
-                    box: {
-                        xmin: carBox.xmin + pBox.xmin * (carBox.xmax - carBox.xmin),
-                        xmax: carBox.xmin + pBox.xmax * (carBox.xmax - carBox.xmin),
-                        ymin: carBox.ymin + pBox.ymin * (carBox.ymax - carBox.ymin),
-                        ymax: carBox.ymin + pBox.ymax * (carBox.ymax - carBox.ymin),
-                    }
-                };
-            } else {
-                aiResult = await detectLicensePlate(base64); // Fallback to full image
-            }
-        } else {
-            aiResult = await detectLicensePlate(base64);
-        }
-
-        if (aiResult.success && aiResult.box) {
-          const box = aiResult.box;
-          const w = box.xmax - box.xmin;
-          const h = box.ymax - box.ymin;
-          
-          // Expand horizontally and vertically to cover edges comfortably
-          // Reduced padding to be tighter as per user feedback and improved accuracy
-          const paddingX = w * 0.1; 
-          const paddingY = h * 0.1;
-
-          const safeBox = {
-            xmin: Math.max(0, box.xmin - paddingX),
-            xmax: Math.min(1, box.xmax + paddingX),
-            ymin: Math.max(0, box.ymin - paddingY),
-            ymax: Math.min(1, box.ymax + paddingY),
-            type: 'image' as const
-          };
-
-          setEditorAutoMasks([safeBox]);
-          setEditorMode("draw"); // We reuse "draw" mode flag to show masks, but integrated
-          // showAlert("Patente detectada", "Podés mover y redimensionar la máscara si es necesario.", "success");
-        } else {
-          console.error("AI Error (Plate):", aiResult.error);
-          
-          // Manual Fallback: Add a default mask in the center
-          const defaultBox = {
-              xmin: 0.3,
-              ymin: 0.45,
-              xmax: 0.7,
-              ymax: 0.55,
-              type: 'image' as const
-          };
-          setEditorAutoMasks([defaultBox]);
-          setEditorMode("draw");
-          
-          showAlert(
-              "No detectada automáticamente", 
-              "No pudimos encontrar la patente, pero agregamos una máscara para que la ubiques manualmente.", 
-              "info"
-          );
-        }
-      } else {
-        const aiResult = await detectCar(base64);
-        if (aiResult.success && aiResult.box) {
-             const box = aiResult.box;
-
-             // Reencuadre a 4:3 SIN acercar: solo se recorta el lado largo y
-             // se usa la caja del auto para elegir la franja (computeReframeCrop
-             // aplica su propio piso de confianza sobre el tamaño de la caja).
-             const cropAction = computeReframeCrop(box, width, height, 4 / 3);
-             if (!cropAction) {
-               showAlert("Encuadre OK", "La foto ya tiene una proporción adecuada — no hace falta recortarla.", "info");
-             } else {
-               const result = await ImageManipulator.manipulateAsync(
-                 workingUri,
-                 [{ crop: cropAction }],
-                 { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG }
-               );
-               setEditorWorkingUri(result.uri);
-               setImageRatio(result.width / result.height);
-               showAlert("Foto mejorada", "Se reencuadró a 4:3 sin acercar la imagen.", "success");
-             }
-        } else {
-             console.error("AI Error (Car):", aiResult.error);
-             showAlert("No detectado", `No se encontró el vehículo.\n${aiResult.error || 'Intenta con otra foto.'}`, "info");
-        }
-      }
-    } catch (e: any) {
-      console.error("ProEditor Error:", e);
-      showAlert("Error", `Ocurrió un error al procesar la imagen con IA.\n${e?.message || ''}`, "error");
-    } finally {
-      setEditorBusy(false);
-    }
-  }
   async function pickVideoAndUpload() {
     if (!user) return;
     
@@ -2164,14 +1263,6 @@ export default function AddCarScreen() {
       return;
     }
 
-    // Validar campos con errores
-    const pValid = validateField('price', price);
-    const kValid = validateField('km', km);
-    if (!pValid || !kValid) {
-        showAlert("Datos inválidos", "Por favor, revisá los campos en rojo.", "error");
-        return;
-    }
-
     if (!coverImage || coverUploading || gallery.some((g) => g.uploading)) {
       showAlert("Carga en proceso", "Esperá a que terminen de subir las fotos.", "info");
       return;
@@ -2191,7 +1282,7 @@ export default function AddCarScreen() {
           yearNum,
           currency
         );
-        if (market.avg > 0 && priceNum > market.avg * 1.5) {
+        if (market.avg > 0 && priceNum > market.max * 1.5) {
           showAlert(
             "Precio muy alto",
             "El precio que cargaste está más de 50% por encima del valor de mercado estimado. Revisá el precio sugerido y ajustalo para publicar.",
@@ -2346,7 +1437,7 @@ export default function AddCarScreen() {
       await refreshTrustLevel();
       await clearDraft();
       
-      showAlert("Publicación Pendiente", "Tu auto ha sido enviado a moderación. Te avisaremos cuando sea aprobado.", "success", () => router.push("/(tabs)/mycars"));
+      showAlert("¡Listo! Lo estamos revisando", "Te avisamos cuando tu auto esté publicado.", "success", () => router.replace("/(tabs)/mycars"));
     } catch (e: any) {
       // console.error(e);
       showAlert("Error", e.message ?? "No se pudo publicar el auto.", "error");
@@ -2406,1077 +1497,608 @@ export default function AddCarScreen() {
     }
   };
 
-  const canSubmit =
-    !loading &&
-    !coverUploading &&
-    gallery.every((g) => !g.uploading) &&
-    !!brand &&
-    !!model &&
-    !!year &&
-    !!price &&
-    !!province &&
-    !!city;
-  // La patente es opcional (como en Mercado Libre): solo de uso interno.
-
-  const coverCount = coverLocalUri || coverImage ? 1 : 0;
-
-  const publicationQuality = useMemo(() => {
-    let score = 0;
-    const suggestions: string[] = [];
-
-    const hasBasicData = !!brand && !!model && !!year && !!km;
-    if (hasBasicData) score += 25;
-    else suggestions.push("Completá marca, modelo, año y kilómetros.");
-
-    const hasLocation = !!province && !!city;
-    if (hasLocation) score += 15;
-    else suggestions.push("Indicá provincia y ciudad para aparecer mejor en las búsquedas.");
-
-    const totalPhotos = coverCount + gallery.length;
-    if (coverCount > 0) score += 15;
-    else suggestions.push("Subí una foto de portada clara del auto.");
-
-    if (totalPhotos >= 6) score += 15;
-    else if (totalPhotos >= 3) score += 10;
-    else if (totalPhotos >= 1) score += 5;
-    else suggestions.push("Agregá varias fotos del interior y exterior.");
-
-    const detailsLength = details.trim().length;
-    if (detailsLength >= 400) score += 15;
-    else if (detailsLength >= 200) score += 10;
-    else if (detailsLength >= 80) score += 5;
-    else suggestions.push("Escribí una descripción contando estado, servicios y extras.");
-
-    if (price && priceSuggestion && priceSuggestion.avg > 0 && !priceSuggestion.loading) {
-      const numericPrice = Number(price);
-      if (!isNaN(numericPrice) && numericPrice > 0) {
-        const diffPercent = Math.abs(numericPrice - priceSuggestion.avg) / priceSuggestion.avg * 100;
-        if (diffPercent <= 5) {
-          score += 20;
-        } else if (diffPercent <= 15) {
-          score += 10;
-        } else {
-          suggestions.push("Revisá el precio para alinearlo al mercado sugerido.");
-        }
-      }
+  const analyzePhotos = async () => {
+    const imageUrls = [coverImage, ...gallery.map((g) => g.url ?? "")].filter(Boolean);
+    if (imageUrls.length === 0) return;
+    setValuationLoading(true);
+    try {
+      const analyze = httpsCallable<object, typeof valuationResult>(getFunctions(app), "analyzeCarPhotos");
+      const res = await analyze({
+        imageUrls,
+        brand: brand || "Desconocido",
+        model: model || "",
+        year: Number(year) || new Date().getFullYear(),
+        km: Number(km) || 0,
+        currency,
+        marketAvgPrice: priceSuggestion.avg > 0 ? Math.round(priceSuggestion.avg) : undefined,
+      });
+      setValuationResult(res.data);
+    } catch {
+      showAlert("No se pudo analizar", "Probá de nuevo en un rato. Podés publicar igual, sin este paso.", "info");
+    } finally {
+      setValuationLoading(false);
     }
+  };
 
-    if (score > 100) score = 100;
+  const missing = [
+    { step: 0, label: "la foto de portada", ok: !!coverLocalUri || !!coverImage },
+    { step: 0, label: "volver a subir la portada", ok: !coverLocalUri || !!coverImage || coverUploading },
+    { step: 0, label: "reintentar o sacar las fotos que no se subieron", ok: gallery.every((g) => g.url || g.uploading) },
+    { step: 1, label: "la marca", ok: !!brand },
+    { step: 1, label: "el modelo", ok: !!model },
+    { step: 1, label: "el año", ok: !!year },
+    { step: 1, label: "los kilómetros", ok: !!km },
+    { step: 1, label: "la provincia", ok: !!province },
+    { step: 1, label: "la ciudad", ok: !!city },
+    { step: 2, label: "el precio", ok: Number(price) > 0 },
+  ].filter((m) => !m.ok);
+  const missingHere = missing.filter((m) => m.step === step);
+  const missingBefore = missing.filter((m) => m.step < 2);
+  const uploading = coverUploading || gallery.some((g) => g.uploading);
 
-    let level = "Básica";
-    let levelColor = (theme as any).error || "#EF4444";
+  const goTo = (next: number) => {
+    Keyboard.dismiss();
+    setShowMissing(false);
+    setStep(next);
+  };
+  const next = () => {
+    if (step === 1 && missingHere.length > 0) return setShowMissing(true);
+    goTo(step + 1);
+  };
+  const leave = async () => {
+    Keyboard.dismiss();
+    const exit = () => (router.canGoBack() ? router.back() : router.replace("/(tabs)"));
+    if (!hasContent) return exit();
+    await saveDraft();
+    showAlert("¿Salís de la publicación?", "Lo que cargaste queda guardado en este teléfono. Cuando vuelvas a Publicar, seguís desde acá.", "info", {
+      showCancel: true,
+      confirmText: "Salir",
+      cancelText: "Seguir acá",
+      onConfirm: exit,
+    });
+  };
 
-    if (score >= 80) {
-      level = "Excelente";
-      levelColor = theme.accent;
-    } else if (score >= 50) {
-      level = "Buena";
-      levelColor = "#F59E0B";
-    }
+  const pickers: Record<Picker, { title: string; value: string; options: string[]; search?: boolean; add?: boolean; onSelect: (v: string) => void }> = {
+    brand: {
+      title: "Marca", value: brand, options: brandOptions, search: true, add: true,
+      onSelect: (v) => {
+        const choose = () => handleSelectionWithValidation(v, brandOptions, (make) => {
+          if (make === brand) return;
+          setBrand(make);
+          setModel("");
+          setVersion("");
+          loadModels(make);
+        }, "Marca");
+        // iOS no abre un aviso mientras se está cerrando otro panel.
+        if (brandOptions.includes(v)) choose();
+        else setTimeout(choose, 450);
+      },
+    },
+    model: { title: "Modelo", value: model, options: modelOptions, search: true, add: true, onSelect: (v) => { if (v !== model) setVersion(""); setModel(v); } },
+    version: { title: "Versión", value: version, options: versionsRemote, search: true, add: true, onSelect: setVersion },
+    year: { title: "Año", value: year, options: yearOptions, onSelect: setYear },
+    fuel: { title: "Combustible", value: fuelType, options: ["Nafta", "Diésel", "Híbrido", "Eléctrico", "GNC"], onSelect: setFuelType },
+    gearbox: { title: "Caja", value: gearbox, options: ["Manual", "Automática"], onSelect: setGearbox },
+    body: { title: "Carrocería", value: bodyType, options: [...BODY_TYPE_OPTIONS], onSelect: setBodyType },
+    province: { title: "Provincia", value: province, options: PROVINCES, search: true, onSelect: (v) => { if (v !== province) setCity(""); setProvince(v); } },
+    city: { title: "Ciudad", value: city, options: citiesList, search: true, add: true, onSelect: setCity },
+    reason: { title: "Motivo de venta", value: sellingReason, options: ["Cambio de auto", "Necesidad económica", "Poco uso", "Urgente", "Otro"], onSelect: setSellingReason },
+  };
+  const openPicker = (key: Picker) => {
+    Keyboard.dismiss();
+    if (key === "brand") loadMakes();
+    if (key === "model") loadModels(brand);
+    setPicking(key);
+  };
 
-    const uniqueSuggestions = Array.from(new Set(suggestions)).slice(0, 3);
+  const card = [cardElevation, { backgroundColor: theme.card, borderRadius: 24, padding: 18 }];
+  const accent = { color: theme.accent, fontWeight: "800" as const };
+  const errorColor = theme.error || "#EF4444";
+  const rowStyle = { minHeight: 56, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 10 } as const;
+  const line = (last?: boolean) => ({ borderBottomWidth: last ? 0 : 1, borderBottomColor: theme.border });
+  const inputStyle = { fontFamily: "Inter_500Medium", fontSize: 16, color: theme.inputText, backgroundColor: theme.inputBackground, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12 };
+  const cardTitle = (text: string) => <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 20, lineHeight: 25, fontWeight: "800", letterSpacing: -0.6 }}>{text}</Text>;
 
-    return { score, level, levelColor, suggestions: uniqueSuggestions };
-  }, [
-    brand,
-    model,
-    year,
-    km,
-    province,
-    city,
-    coverCount,
-    gallery.length,
-    details,
-    price,
-    priceSuggestion.avg,
-    priceSuggestion.loading,
-    theme,
-  ]);
+  const row = (key: Picker, opts: { blocked?: string | false; required?: boolean; last?: boolean } = {}) => {
+    const { title, value } = pickers[key];
+    const lacks = showMissing && !!opts.required && !value;
+    return (
+      <Pressable
+        onPress={() => openPicker(key)}
+        disabled={!!opts.blocked}
+        accessibilityRole="button"
+        accessibilityLabel={`${title}: ${value || opts.blocked || (lacks ? "falta elegir" : "elegir")}`}
+        accessibilityState={{ disabled: !!opts.blocked }}
+        style={({ pressed }) => [rowStyle, line(opts.last), { opacity: pressed ? 0.6 : 1 }]}
+      >
+        <Text style={{ width: 104, color: lacks ? errorColor : theme.textMuted, fontSize: 15, fontWeight: "600" }}>{title}</Text>
+        <Text numberOfLines={2} style={{ flex: 1, textAlign: "right", color: value ? theme.text : opts.blocked ? theme.textMuted : lacks ? errorColor : theme.accent, fontSize: 16, fontWeight: opts.blocked && !value ? "500" : "800" }}>
+          {value || opts.blocked || "Elegir"}
+        </Text>
+        {!opts.blocked && <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />}
+      </Pressable>
+    );
+  };
 
-  return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <WebContainer>
-        <KeyboardAwareScrollView 
-          style={{ flex: 1 }} 
-          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: 120 }}
-          keyboardShouldPersistTaps="handled"
-          enableOnAndroid={true}
-          extraScrollHeight={Platform.OS === "ios" ? 100 : 0}
-          enableAutomaticScroll={true}
-          keyboardDismissMode="on-drag"
-        >
-            {Platform.OS === ('web' as any) && (
-              <View style={{ marginBottom: 16 }}>
-                <DownloadAppBanner message="Descargá la App para publicar más fácil y subir fotos desde tu celular" />
-              </View>
-            )}
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-            <TouchableOpacity onPress={() => { Keyboard.dismiss(); router.back(); }} activeOpacity={0.8} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Ionicons name={"arrow-back" as any} size={22} color={theme.text} />
-              <Text style={{ color: theme.text, fontWeight: "700" }}>Volver</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => {
-                Keyboard.dismiss();
-                showAlert(
-                  "Cancelar publicación",
-                  "¿Querés cancelar? Se perderán los cambios no guardados.",
-                  "info",
-                  () => {
-                    try {
-                        if ((router as any)?.canGoBack?.()) {
-                          router.back();
-                        } else {
-                          router.replace("/" as any);
-                        }
-                      } catch {
-                        router.replace("/" as any);
-                      }
-                  },
-                  {
-                    showCancel: true,
-                    confirmText: "Sí, cancelar",
-                    cancelText: "Seguir editando"
-                  }
-                );
-              }}
-              activeOpacity={0.8}
-              style={{ backgroundColor: theme.badgeBackground, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 }}
-            >
-              <Text style={{ color: theme.text, fontWeight: "700" }}>Cancelar</Text>
-            </TouchableOpacity>
-          </View>
-          <Text style={{ color: theme.title, fontSize: 22, fontWeight: "800", marginBottom: 16 }}>Publicar nuevo auto</Text>
+  const toggle = (label: string, value: boolean, set: (v: boolean) => void, opts: { hint?: string; last?: boolean } = {}) => (
+    <Pressable
+      onPress={() => set(!value)}
+      accessibilityRole="checkbox"
+      accessibilityLabel={opts.hint ? `${label}. ${opts.hint}` : label}
+      accessibilityState={{ checked: value }}
+      style={({ pressed }) => [rowStyle, line(opts.last), { opacity: pressed ? 0.6 : 1 }]}
+    >
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: theme.text, fontSize: 16, fontWeight: "600" }}>{label}</Text>
+        {!!opts.hint && <Text style={{ color: theme.textMuted, fontSize: 13, lineHeight: 18, marginTop: 2 }}>{opts.hint}</Text>}
+      </View>
+      <Ionicons name={value ? "checkmark-circle" : "ellipse-outline"} size={26} color={value ? theme.accentBright : theme.textMuted} />
+    </Pressable>
+  );
 
-          {/* Sección: Datos del Vehículo */}
-          <View style={{ marginBottom: 20 }}>
-            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: "700", marginBottom: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>Datos del Vehículo</Text>
-            
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Marca</Text>
-              <TouchableOpacity onPress={() => { Keyboard.dismiss(); setBrandOpen(true); loadMakes(); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground }}>
-                <Text style={{ color: theme.inputText, fontWeight: brand ? "700" : "400" }}>{brand || "Seleccionar marca"}</Text>
-              </TouchableOpacity>
-              <SelectionModal
-                visible={brandOpen}
-                title="Seleccionar Marca"
-                options={brandOptions}
-                onSelect={(m) => {
-                  handleSelectionWithValidation(m, brandOptions, async (validVal) => {
-                    setBrand(validVal);
-                    setModel("");
-                    setVersion("");
-                    setVersionsRemote([]);
-                    await loadModels(validVal);
-                  }, "Marca");
-                }}
-                onClose={() => setBrandOpen(false)}
-                value={brand}
-                placeholder="Buscar marca"
-                variant="inline"
-                allowAdd={true}
-              />
-            </View>
+  const button = (label: string, onPress: () => void, opts: { icon?: keyof typeof Ionicons.glyphMap; secondary?: boolean; disabled?: boolean; small?: boolean } = {}) => (
+    <Pressable
+      onPress={onPress}
+      disabled={opts.disabled}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!opts.disabled }}
+      style={({ pressed }) => ({
+        flex: 1, minHeight: opts.small ? 46 : 54, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingHorizontal: 10, borderRadius: 16,
+        backgroundColor: opts.secondary ? theme.card : theme.buttonBackground, borderWidth: opts.secondary ? 2 : 0, borderColor: theme.text,
+        opacity: opts.disabled ? 0.5 : pressed ? 0.8 : 1,
+      })}
+    >
+      {opts.icon && <Ionicons name={opts.icon} size={20} color={opts.secondary ? theme.text : theme.buttonText} />}
+      <Text style={{ flexShrink: 1, textAlign: "center", color: opts.secondary ? theme.text : theme.buttonText, fontSize: opts.small ? 16 : 18, fontWeight: "800", letterSpacing: -0.3 }}>{label}</Text>
+    </Pressable>
+  );
 
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Modelo</Text>
-              <TouchableOpacity disabled={!brand} onPress={async () => { if (!brand) return; Keyboard.dismiss(); await loadModels(brand); setModelOpen(true); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground, opacity: brand ? 1 : 0.6 }}>
-                <Text style={{ color: theme.inputText, fontWeight: model ? "700" : "400" }}>{model || (brand ? "Seleccionar modelo" : "Elegí primero una marca")}</Text>
-              </TouchableOpacity>
-              <SelectionModal
-                visible={modelOpen}
-                title="Seleccionar Modelo"
-                options={modelOptions}
-                onSelect={(mo) => {
-                  setModel(mo);
-                  setVersion("");
-                  setVersionsRemote([]);
-                }}
-                onClose={() => setModelOpen(false)}
-                value={model}
-                placeholder="Buscar modelo"
-                variant="inline"
-                allowAdd={true}
-              />
-            </View>
+  // Paso 1: fotos
+  const hasCover = !!coverLocalUri || !!coverImage;
+  const photoCount = (hasCover ? 1 : 0) + gallery.length;
+  const takenShots = [coverShot, ...gallery.map((g) => g.shot)];
+  const pendingShots = SHOTS.filter((s) => !takenShots.includes(s.key)).slice(0, Math.max(0, SHOTS.length - photoCount));
+  const tile = Math.floor((Math.min(windowWidth, 560) - 32 - 36 - 20) / 3);
+  const openCamera = (shot?: string) => router.push({ pathname: "/(screens)/camera-guiada", params: shot ? { shot } : {} });
 
-            <View style={{ marginBottom: 12 }}>
-                <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Versión</Text>
-                <TouchableOpacity disabled={!model} onPress={() => { Keyboard.dismiss(); setVersionOpen(true); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground, opacity: model ? 1 : 0.6 }}>
-                  <Text style={{ color: theme.inputText, fontWeight: version ? "700" : "400" }}>{version || "Seleccionar versión"}</Text>
-                </TouchableOpacity>
-                <SelectionModal
-                  visible={versionOpen}
-                  title="Seleccionar Versión"
-                  options={versionsRemote}
-                  onSelect={(v) => setVersion(v)}
-                  onClose={() => setVersionOpen(false)}
-                  value={version}
-                  placeholder="Buscar versión"
-                  variant="inline"
-                  allowAdd={true}
-                />
-            </View>
-
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Año</Text>
-              <TouchableOpacity onPress={() => { Keyboard.dismiss(); setYearOpen(true); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground }}>
-                <Text style={{ color: theme.inputText, fontWeight: year ? "700" : "400" }}>{year || "Seleccionar año"}</Text>
-              </TouchableOpacity>
-              <SelectionModal
-                visible={yearOpen}
-                title="Seleccionar Año"
-                options={yearOptions}
-                onSelect={(yo) => setYear(yo)}
-                onClose={() => setYearOpen(false)}
-                value={year}
-                placeholder="Buscar año"
-                variant="inline"
-              />
-            </View>
-
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Combustible</Text>
-              <TouchableOpacity onPress={() => { Keyboard.dismiss(); setFuelOpen(true); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground }}>
-                <Text style={{ color: theme.inputText, fontWeight: fuelType ? "700" : "400" }}>{fuelType || "Seleccionar"}</Text>
-              </TouchableOpacity>
-              <SelectionModal
-                visible={fuelOpen}
-                title="Seleccionar Combustible"
-                options={["Nafta", "Diésel", "Híbrido", "Eléctrico", "GNC"]}
-                onSelect={(fo) => setFuelType(fo)}
-                onClose={() => setFuelOpen(false)}
-                value={fuelType}
-                searchable={false}
-                variant="inline"
-              />
-            </View>
-
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Tipo de carrocería</Text>
-              <TouchableOpacity onPress={() => { Keyboard.dismiss(); setBodyTypeOpen(true); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground }}>
-                <Text style={{ color: theme.inputText, fontWeight: bodyType ? "700" : "400" }}>{bodyType || "Seleccionar"}</Text>
-              </TouchableOpacity>
-              <SelectionModal
-                visible={bodyTypeOpen}
-                title="Seleccionar tipo de carrocería"
-                options={[...BODY_TYPE_OPTIONS]}
-                onSelect={(bt) => setBodyType(bt)}
-                onClose={() => setBodyTypeOpen(false)}
-                value={bodyType}
-                searchable={false}
-                variant="inline"
-              />
-            </View>
-
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Caja</Text>
-              <TouchableOpacity onPress={() => { Keyboard.dismiss(); setGearboxOpen(true); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground }}>
-                <Text style={{ color: theme.inputText, fontWeight: gearbox ? "700" : "400" }}>{gearbox || "Seleccionar"}</Text>
-              </TouchableOpacity>
-              <SelectionModal
-                visible={gearboxOpen}
-                title="Seleccionar Caja"
-                options={["Manual", "Automática"]}
-                onSelect={(go) => setGearbox(go)}
-                onClose={() => setGearboxOpen(false)}
-                value={gearbox}
-                searchable={false}
-                variant="inline"
-              />
-            </View>
-
-            <View>
-              <Input
-                label="Patente (opcional)"
-                value={licensePlate}
-                onChangeText={(t) => setLicensePlate(t.toUpperCase().slice(0, 10))}
-                placeholder="AB123CD"
-              />
-              <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: -8, marginBottom: 12 }}>
-                No se muestra en la publicación — es solo para uso interno.
-              </Text>
-            </View>
-
-            <Input
-              label="Kilómetros"
-              value={km ? Number(km).toLocaleString("es-AR") : ""}
-              onChangeText={(t) => { 
-                const raw = t.replace(/\D/g, "");
-                setKm(raw); 
-                if(errors.km) validateField("km", raw); 
-              }}
-              onBlur={() => validateField("km", km)}
-              error={errors.km}
-              keyboardType="number-pad"
-              placeholder="35.000"
-            />
-
-            <View style={{ marginBottom: 12 }}>
-              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                <Text style={{ color: theme.text, fontSize: 14 }}>Detalles</Text>
-                <TouchableOpacity 
-                    onPress={generateDescription}
-                    disabled={loadingAI}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: theme.accent + "20", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }}
-                >
-                    {loadingAI ? (
-                        <ActivityIndicator size="small" color={theme.accent} />
-                    ) : (
-                        <Ionicons name="sparkles" size={12} color={theme.accent} />
-                    )}
-                    <Text style={{ color: theme.accent, fontSize: 10, fontWeight: "700" }}>
-                        {loadingAI ? "Generando..." : "Generar con IA"}
-                    </Text>
-                </TouchableOpacity>
-              </View>
-              <TextInput
-                value={details}
-                onChangeText={setDetails}
-                placeholder="Contá la historia y estado del auto, servicios, extras, etc."
-                placeholderTextColor={theme.textMuted}
-                inputAccessoryViewID="detailsInputAccessory"
-                style={{
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: theme.likeBoxBackground,
-                  paddingHorizontal: 12,
-                  paddingVertical: 10,
-                  color: theme.inputText,
-                  backgroundColor: theme.inputBackground,
-                  minHeight: 120,
-                  textAlignVertical: "top",
-                }}
-                multiline
-                blurOnSubmit={true}
-                returnKeyType="next"
-                onSubmitEditing={() => {
-                   priceRef.current?.focus();
-                }}
-              />
-              {/* InputAccessoryView removed to prevent black bar issue */}
-            </View>
-          </View>
-
-          {/* Sección: Historial y Documentación */}
-          <View style={{ marginBottom: 20 }}>
-            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: "700", marginBottom: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>Historial y Documentación</Text>
-            {[
-              { label: "Único dueño", value: singleOwner, setter: setSingleOwner },
-              { label: "Service oficiales", value: serviceRecords, setter: setServiceRecords },
-              { label: "VTV al día", value: vtvValid, setter: setVtvValid },
-              { label: "Papeles al día", value: papersUpToDate, setter: setPapersUpToDate },
-              { label: "En garantía", value: warranty, setter: setWarranty },
-              {
-                label: "Transferible 100% online (RUNA)",
-                hint: "Está a tu nombre como persona, sin prendas ni deudas, y tenés o vas a sacar firma digital.",
-                value: transferibleOnline,
-                setter: setTransferibleOnline,
-              },
-            ].map((item: { label: string; hint?: string; value: boolean; setter: (v: boolean) => void }, idx) => (
-              <TouchableOpacity
-                key={idx}
-                activeOpacity={0.8}
-                onPress={() => item.setter(!item.value)}
-                style={{ flexDirection: "row", alignItems: item.hint ? "flex-start" : "center", marginBottom: 12 }}
-              >
-                <Ionicons
-                  name={(item.value ? "checkbox" : "square-outline") as any}
-                  size={24}
-                  color={item.value ? theme.accent : theme.textMuted}
-                />
-                <View style={{ flex: 1, marginLeft: 10 }}>
-                  <Text style={{ color: theme.text, fontSize: 16 }}>{item.label}</Text>
-                  {!!item.hint && <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>{item.hint}</Text>}
-                </View>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          {/* Sección: Precio y Financiación */}
-          <View style={{ marginBottom: 20 }}>
-            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: "700", marginBottom: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>Precio y Financiación</Text>
-            
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Precio y Moneda</Text>
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                <View style={{ flex: 1 }}>
-                  <TextInput
-                    ref={priceRef}
-                    value={price ? Number(price).toLocaleString("es-AR") : ""}
-                    onChangeText={(t) => { 
-                        const raw = t.replace(/\D/g, "");
-                        setPrice(raw); 
-                        if(errors.price) validateField("price", raw); 
-                    }}
-                    onBlur={() => validateField("price", price)}
-                    keyboardType="number-pad"
-                    placeholder="9.500.000"
-                    placeholderTextColor={theme.textMuted}
-                    returnKeyType="done"
-                    onSubmitEditing={() => Keyboard.dismiss()}
-                    style={{
-                      borderRadius: 10,
-                      borderWidth: 1,
-                      borderColor: errors.price ? theme.error || "#EF4444" : theme.likeBoxBackground,
-                      paddingHorizontal: 12,
-                      paddingVertical: 10,
-                      color: theme.inputText,
-                      backgroundColor: theme.inputBackground,
-                    }}
-                  />
-                  {errors.price && (
-                    <Text style={{ color: theme.error || "#EF4444", fontSize: 12, marginTop: 4 }}>
-                        {errors.price}
-                    </Text>
-                  )}
-                </View>
-                <View style={{ flexDirection: "row", backgroundColor: theme.inputBackground, borderRadius: 10, padding: 4, borderWidth: 1, borderColor: theme.likeBoxBackground }}>
-                  <TouchableOpacity 
-                    onPress={() => setCurrency("ARS")}
-                    style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: currency === "ARS" ? theme.accent : "transparent", justifyContent: "center" }}
-                  >
-                    <Text style={{ color: currency === "ARS" ? "#FFF" : theme.textMuted, fontWeight: "700" }}>ARS</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity 
-                    onPress={() => setCurrency("USD")}
-                    style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: currency === "USD" ? theme.accent : "transparent", justifyContent: "center" }}
-                  >
-                    <Text style={{ color: currency === "USD" ? "#FFF" : theme.textMuted, fontWeight: "700" }}>USD</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-              {priceSuggestion.loading && brand && model && year && (
-                <Text style={{ marginTop: 4, color: theme.textMuted, fontSize: 12, fontStyle: "italic" }}>Calculando precio de mercado...</Text>
-              )}
-              {priceSuggestion.count > 0 && !priceSuggestion.loading && !valuationResult && (
-                <TouchableOpacity
-                  onPress={() => setPrice(Math.round(priceSuggestion.avg).toString())}
-                  style={{ marginTop: 8, flexDirection: "row", alignItems: "center", backgroundColor: theme.card, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.likeBoxBackground }}
-                >
-                  <Ionicons name="bar-chart-outline" size={15} color={theme.textMuted} style={{ marginRight: 6 }} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: theme.text, fontSize: 12, fontWeight: "700" }}>
-                      Promedio de mercado: {currency} {Math.round(priceSuggestion.avg).toLocaleString("es-AR")}
-                    </Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 10 }}>
-                      {priceSuggestion.count} publicaciones similares · Min {priceSuggestion.min.toLocaleString("es-AR")} – Max {priceSuggestion.max.toLocaleString("es-AR")}
-                    </Text>
-                  </View>
-                  <Text style={{ color: theme.textMuted, fontSize: 10 }}>Tocar para aplicar</Text>
-                </TouchableOpacity>
-              )}
-              {priceSuggestion.count > 0 && !priceSuggestion.loading && valuationResult && (
-                <View style={{ marginTop: 6, flexDirection: "row", alignItems: "center", gap: 4 }}>
-                  <Ionicons name="bar-chart-outline" size={12} color={theme.textMuted} />
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                    Mercado: {currency} {Math.round(priceSuggestion.avg).toLocaleString("es-AR")} prom. ({priceSuggestion.count} similares) · La tasación IA ya lo considera
-                  </Text>
-                </View>
-              )}
-            </View>
-
-            <View style={{ marginBottom: 12 }}>
-                <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Motivo de venta (Opcional)</Text>
-                <TouchableOpacity onPress={() => { Keyboard.dismiss(); setSellingReasonOpen(true); }} style={{ borderRadius: 10, borderWidth: 1, borderColor: theme.likeBoxBackground, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: theme.inputBackground }}>
-                  <Text style={{ color: theme.inputText, fontWeight: sellingReason ? "700" : "400" }}>{sellingReason || "Seleccionar motivo"}</Text>
-                </TouchableOpacity>
-                <SelectionModal
-                  visible={sellingReasonOpen}
-                  title="Seleccionar Motivo de venta"
-                  options={["Cambio de auto", "Necesidad económica", "Poco uso", "Urgente", "Otro"]}
-                  onSelect={(reason) => setSellingReason(reason)}
-                  onClose={() => setSellingReasonOpen(false)}
-                  value={sellingReason}
-                  searchable={false}
-                  variant="inline"
-                />
-            </View>
-
-            <View style={{ marginBottom: 12 }}>
-                <Text style={{ color: theme.text, marginBottom: 8, fontSize: 14 }}>Flexibilidad de Venta</Text>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                    <TouchableOpacity onPress={() => setNegotiablePrice(!negotiablePrice)} style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: negotiablePrice ? theme.accent : theme.likeBoxBackground, backgroundColor: negotiablePrice ? theme.accent + "20" : theme.inputBackground }}>
-                        <Ionicons name={negotiablePrice ? "checkmark-circle" : "ellipse-outline"} size={18} color={negotiablePrice ? theme.accent : theme.textMuted} />
-                        <Text style={{ marginLeft: 6, color: theme.text, fontSize: 13, fontWeight: negotiablePrice ? "600" : "400" }}>Precio conversable</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity onPress={() => setAcceptsTradeIn(!acceptsTradeIn)} style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: acceptsTradeIn ? theme.accent : theme.likeBoxBackground, backgroundColor: acceptsTradeIn ? theme.accent + "20" : theme.inputBackground }}>
-                        <Ionicons name={acceptsTradeIn ? "checkmark-circle" : "ellipse-outline"} size={18} color={acceptsTradeIn ? theme.accent : theme.textMuted} />
-                        <Text style={{ marginLeft: 6, color: theme.text, fontSize: 13, fontWeight: acceptsTradeIn ? "600" : "400" }}>Acepta permuta</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity onPress={() => setImmediateDelivery(!immediateDelivery)} style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: immediateDelivery ? theme.accent : theme.likeBoxBackground, backgroundColor: immediateDelivery ? theme.accent + "20" : theme.inputBackground }}>
-                        <Ionicons name={immediateDelivery ? "checkmark-circle" : "ellipse-outline"} size={18} color={immediateDelivery ? theme.accent : theme.textMuted} />
-                        <Text style={{ marginLeft: 6, color: theme.text, fontSize: 13, fontWeight: immediateDelivery ? "600" : "400" }}>Entrega inmediata</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity onPress={() => setAcceptsFinancing(!acceptsFinancing)} style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: acceptsFinancing ? theme.accent : theme.likeBoxBackground, backgroundColor: acceptsFinancing ? theme.accent + "20" : theme.inputBackground }}>
-                        <Ionicons name={acceptsFinancing ? "checkmark-circle" : "ellipse-outline"} size={18} color={acceptsFinancing ? theme.accent : theme.textMuted} />
-                        <Text style={{ marginLeft: 6, color: theme.text, fontSize: 13, fontWeight: acceptsFinancing ? "600" : "400" }}>Financiación posible</Text>
-                    </TouchableOpacity>
-                </View>
-            </View>
-
-            {acceptsTradeIn && (
-              <View style={{ marginBottom: 12 }}>
-                <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 4 }}>¿Qué buscás a cambio? (opcional)</Text>
-                <TextInput
-                  value={tradeInWanted}
-                  onChangeText={setTradeInWanted}
-                  placeholder="Ej: SUV más nuevo, hasta 3M de diferencia"
-                  placeholderTextColor={theme.textMuted}
-                  maxLength={120}
-                  style={{ backgroundColor: theme.inputBackground, color: theme.inputText, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13, borderWidth: 1, borderColor: theme.likeBoxBackground }}
-                />
-              </View>
-            )}
-
-            {acceptsFinancing && (
-              <View style={{ marginBottom: 12, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: theme.accent + "15", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: theme.accent + "40" }}>
-                <Ionicons name="information-circle-outline" size={16} color={theme.accent} />
-                <Text style={{ color: theme.accent, fontSize: 12, flex: 1 }}>
-                  Configurá el anticipo y las cuotas desde <Text style={{ fontWeight: "700" }}>Mis Autos → Financiación</Text> una vez publicado el auto.
-                </Text>
-              </View>
-            )}
-          </View>
-
-          {/* Sección: Ubicación y Fotos */}
-          <View style={{ marginBottom: 20 }}>
-            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: "700", marginBottom: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>Ubicación y Fotos</Text>
-            
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Provincia</Text>
-              <TouchableOpacity onPress={() => { Keyboard.dismiss(); setProvinceOpen(true); }} style={{ borderRadius: 999, borderWidth: 1, borderColor: province ? theme.buttonBackground : theme.likeBoxBackground, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: province ? theme.buttonBackground : theme.badgeBackground, flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text style={{ color: province ? theme.buttonText : theme.text, fontWeight: "700" }}>{province || "Seleccionar provincia"}</Text>
-              </TouchableOpacity>
-              <SelectionModal
-                visible={provinceOpen}
-                title="Seleccionar Provincia"
-                options={PROVINCES}
-                onSelect={(p) => { setProvince(p); setCity(""); }}
-                onClose={() => setProvinceOpen(false)}
-                value={province}
-                placeholder="Buscar provincia"
-                variant="inline"
-              />
-            </View>
-
-            <View style={{ marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 4, fontSize: 14 }}>Ciudad</Text>
-              <TouchableOpacity 
-                disabled={!province}
-                onPress={() => { Keyboard.dismiss(); setCityOpen(true); }} 
-                style={{ 
-                  borderRadius: 999, 
-                  borderWidth: 1, 
-                  borderColor: city ? theme.buttonBackground : theme.likeBoxBackground, 
-                  paddingHorizontal: 14, 
-                  paddingVertical: 10, 
-                  backgroundColor: city ? theme.buttonBackground : theme.badgeBackground, 
-                  flexDirection: "row", 
-                  alignItems: "center", 
-                  gap: 6,
-                  opacity: province ? 1 : 0.6
-                }}
-              >
-                <Text style={{ color: city ? theme.buttonText : theme.text, fontWeight: "700" }}>{city || (province ? "Seleccionar ciudad" : "Elegí provincia primero")}</Text>
-              </TouchableOpacity>
-              <SelectionModal
-                visible={cityOpen}
-                title="Seleccionar Ciudad"
-                options={citiesList}
-                onSelect={(c) => setCity(c)}
-                onClose={() => setCityOpen(false)}
-                value={city}
-                placeholder="Buscar ciudad"
-                variant="inline"
-                allowAdd={true}
-              />
-            </View>
-
-
-
-            <View style={{ marginTop: 12, marginBottom: 12 }}>
-              <Text style={{ color: theme.text, marginBottom: 6, fontSize: 15, fontWeight: "600" }}>Fotos</Text>
-
-              <TouchableOpacity
-                onPress={() => router.push("/(screens)/camera-guiada" as any)}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 8,
-                  backgroundColor: `${theme.accent}15`,
-                  borderWidth: 1,
-                  borderColor: theme.accent,
-                  paddingVertical: 11,
-                  paddingHorizontal: 14,
-                  borderRadius: 10,
-                  marginBottom: 10,
-                }}
-              >
-                <Ionicons name="camera" size={18} color={theme.accent} />
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 13 }}>Sacar fotos con la guía</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>8 tomas paso a paso: frente, lateral, interior, motor…</Text>
-                </View>
-                <Ionicons name="chevron-forward" size={16} color={theme.textMuted} />
-              </TouchableOpacity>
-
-              <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
-                <TouchableOpacity
-                  onPress={() => pickImageAndUpload("cover")}
-                  disabled={coverUploading}
-                  style={{
-                    borderWidth: 1,
-                    borderColor: coverUploading ? theme.textMuted : theme.likeBoxBackground,
-                    backgroundColor: theme.inputBackground,
-                    paddingVertical: 10,
-                    paddingHorizontal: 16,
-                    borderRadius: 10,
-                  }}
-                >
-                  <Text style={{ color: theme.inputText }}>{coverUploading ? `Subiendo portada... ${coverProgress}%` : coverImage ? "Cambiar portada" : "Seleccionar portada"}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => pickImageAndUpload("gallery")}
-                  style={{
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.inputBackground,
-                    paddingVertical: 10,
-                    paddingHorizontal: 16,
-                    borderRadius: 10,
-                  }}
-                >
-                  <Text style={{ color: theme.inputText }}>Agregar a galería</Text>
-                </TouchableOpacity>
-              </View>
-              <View style={{ marginTop: 8 }}>
-                <Text style={{ color: theme.textMuted, fontSize: 12 }}>Galería: {gallery.length} / 8</Text>
-              </View>
-
-              {/* Calidad de la publicación — ayuda no bloqueante */}
-              {(() => {
-                const q = listingQuality;
-                const barColor = q.score >= 80 ? "#22C55E" : q.score >= 50 ? "#F59E0B" : "#EF4444";
-                const pending = q.checks.filter((c) => !c.ok).slice(0, 3);
-                return (
-                  <View style={{ marginTop: 14, backgroundColor: theme.card, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: theme.likeBoxBackground }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-                      <Text style={{ color: theme.text, fontWeight: "700", fontSize: 13 }}>Calidad de tu publicación</Text>
-                      <Text style={{ color: barColor, fontWeight: "800", fontSize: 15 }}>{q.score}%</Text>
-                    </View>
-                    <View style={{ height: 6, borderRadius: 3, backgroundColor: theme.inputBackground, overflow: "hidden" }}>
-                      <View style={{ width: `${q.score}%`, height: 6, backgroundColor: barColor }} />
-                    </View>
-                    {pending.length > 0 ? (
-                      <View style={{ marginTop: 10, gap: 6 }}>
-                        {pending.map((c) => (
-                          <View key={c.label} style={{ flexDirection: "row", gap: 6, alignItems: "flex-start" }}>
-                            <Ionicons name="ellipse-outline" size={13} color={theme.textMuted} style={{ marginTop: 1 }} />
-                            <View style={{ flex: 1 }}>
-                              <Text style={{ color: theme.text, fontSize: 12 }}>{c.label}</Text>
-                              {c.hint && <Text style={{ color: theme.textMuted, fontSize: 11 }}>{c.hint}</Text>}
-                            </View>
-                          </View>
-                        ))}
-                      </View>
-                    ) : (
-                      <Text style={{ color: "#22C55E", fontSize: 12, marginTop: 8, fontWeight: "600" }}>
-                        ✓ Tu publicación está completa
-                      </Text>
-                    )}
-                  </View>
-                );
-              })()}
-
-              {/* Tasación IA — aparece cuando hay al menos una foto */}
-              {(coverImage || gallery.some((g) => g.url)) && (
-                <View style={{ marginTop: 14 }}>
-                  {!valuationResult && (
-                    <TouchableOpacity
-                      onPress={async () => {
-                        const imageUrls = [
-                          coverImage,
-                          ...gallery.map((g) => g.url ?? "").filter(Boolean),
-                        ].filter(Boolean) as string[];
-                        if (imageUrls.length === 0) return;
-                        setValuationLoading(true);
-                        try {
-                          const fns = getFunctions(app);
-                          const analyze = httpsCallable<object, typeof valuationResult>(fns, "analyzeCarPhotos");
-                          const res = await analyze({
-                            imageUrls,
-                            brand: brand || "Desconocido",
-                            model: model || "",
-                            year: Number(year) || new Date().getFullYear(),
-                            km: Number(km) || 0,
-                            currency,
-                            marketAvgPrice: priceSuggestion.avg > 0 ? Math.round(priceSuggestion.avg) : undefined,
-                          });
-                          setValuationResult(res.data);
-                        } catch {
-                          // Silent — valuation is optional
-                        } finally {
-                          setValuationLoading(false);
-                        }
-                      }}
-                      disabled={valuationLoading}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 8,
-                        backgroundColor: "#1e3a5f",
-                        borderRadius: 10,
-                        padding: 12,
-                        borderWidth: 1,
-                        borderColor: "#2563eb44",
-                      }}
-                    >
-                      <Ionicons name="sparkles" size={16} color={theme.accent} />
-                      <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 14, flex: 1 }}>
-                        {valuationLoading ? "Analizando fotos..." : "Tasación con IA"}
-                      </Text>
-                      {valuationLoading
-                        ? <ActivityIndicator size="small" color={theme.accent} />
-                        : <Text style={{ color: "#94A3B8", fontSize: 12 }}>Gratis</Text>
-                      }
-                    </TouchableOpacity>
-                  )}
-                  {valuationResult && (
-                    <View style={{ backgroundColor: theme.card, borderRadius: 12, padding: 14, borderWidth: 1, borderColor: `${theme.accent}33` }}>
-                      {/* Header */}
-                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          <Ionicons name="sparkles" size={15} color={theme.accent} />
-                          <Text style={{ color: theme.title, fontWeight: "700", fontSize: 14 }}>Tasación IA</Text>
-                        </View>
-                        <TouchableOpacity onPress={() => setValuationResult(null)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                          <Ionicons name="refresh-outline" size={16} color={theme.textMuted} />
-                        </TouchableOpacity>
-                      </View>
-
-                      {/* Condition badge */}
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                        <View style={{
-                          paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20,
-                          backgroundColor: valuationResult.conditionScore >= 8 ? "#10B98122" : valuationResult.conditionScore >= 6 ? "#3B82F622" : "#EF444422",
-                        }}>
-                          <Text style={{ fontWeight: "700", fontSize: 12, color: valuationResult.conditionScore >= 8 ? "#10B981" : valuationResult.conditionScore >= 6 ? "#3B82F6" : "#EF4444" }}>
-                            {valuationResult.conditionLabel} · {valuationResult.conditionScore}/10
-                          </Text>
-                        </View>
-                      </View>
-
-                      {/* Price range */}
-                      <Text style={{ color: theme.price, fontWeight: "800", fontSize: 16, marginBottom: 3 }}>
-                        {currency} {Number(valuationResult.priceMin).toLocaleString("es-AR")} – {Number(valuationResult.priceMax).toLocaleString("es-AR")}
-                      </Text>
-                      <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 10, lineHeight: 17 }}>
-                        {valuationResult.priceRationale}
-                      </Text>
-
-                      {/* Issues */}
-                      {valuationResult.issues.length > 0 && (
-                        <View style={{ gap: 4, marginBottom: 12 }}>
-                          {valuationResult.issues.map((issue, i) => (
-                            <View key={i} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
-                              <Ionicons name="alert-circle-outline" size={13} color="#F59E0B" style={{ marginTop: 1 }} />
-                              <Text style={{ color: theme.textMuted, fontSize: 12, flex: 1 }}>{issue}</Text>
-                            </View>
-                          ))}
-                        </View>
-                      )}
-
-                      {/* Apply price button */}
-                      <TouchableOpacity
-                        onPress={() => {
-                          const mid = Math.round((valuationResult.priceMin + valuationResult.priceMax) / 2);
-                          setPrice(mid.toString());
-                        }}
-                        style={{ backgroundColor: theme.accent, borderRadius: 8, paddingVertical: 9, alignItems: "center", marginTop: valuationResult.issues.length === 0 ? 0 : 0 }}
-                      >
-                        <Text style={{ color: "#fff", fontWeight: "700", fontSize: 13 }}>
-                          Aplicar precio sugerido ({currency} {Math.round((valuationResult.priceMin + valuationResult.priceMax) / 2).toLocaleString("es-AR")})
-                        </Text>
-                      </TouchableOpacity>
-
-                      {/* Market context note */}
-                      {priceSuggestion.count > 0 && (
-                        <Text style={{ color: theme.textMuted, fontSize: 10, marginTop: 8, textAlign: "center" }}>
-                          Considera el promedio de mercado ({currency} {Math.round(priceSuggestion.avg).toLocaleString("es-AR")}) y la condición del vehículo
-                        </Text>
-                      )}
-                    </View>
-                  )}
-                </View>
-              )}
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
-                {coverLocalUri ? (
-                  <TouchableOpacity
-                    onPress={() => openPhotoEditor("cover")}
-                    style={{ width: 100, height: 70, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: theme.likeBoxBackground }}
-                  >
-                    <View style={{ flex: 1, backgroundColor: theme.background, opacity: coverUploading ? 0.6 : 1 }}>
-                      {/* @ts-ignore */}
-                      <Image
-                        source={{ uri: coverLocalUri }}
-                        style={{ width: "100%", height: "100%" }}
-                        resizeMode="cover"
-                      />
-                      {coverUploading && (
-                        <View style={{ ...StyleSheet.absoluteFillObject, justifyContent: "center", alignItems: "center" }}>
-                          <ActivityIndicator size="small" color={theme.accent} />
-                        </View>
-                      )}
-                    </View>
-                    {!coverUploading && (
-                      <TouchableOpacity
-                        onPress={() => removeCoverImage()}
-                        style={{
-                          position: "absolute",
-                          top: 2,
-                          right: 2,
-                          backgroundColor: "rgba(0,0,0,0.5)",
-                          borderRadius: 12,
-                          padding: 2,
-                          zIndex: 10,
-                        }}
-                      >
-                        <Ionicons name="close-circle" size={18} color="#FFF" />
-                      </TouchableOpacity>
-                    )}
-                  </TouchableOpacity>
-                ) : coverImage ? (
-                  <TouchableOpacity
-                    onPress={() => openPhotoEditor("cover")}
-                    style={{ width: 100, height: 70, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: theme.likeBoxBackground }}
-                  >
-                    <View style={{ flex: 1, backgroundColor: theme.background }}>
-                      {/* @ts-ignore */}
-                      <Image
-                        source={{ uri: coverImage }}
-                        style={{ width: "100%", height: "100%" }}
-                        resizeMode="cover"
-                      />
-                    </View>
-                    <TouchableOpacity
-                      onPress={() => removeCoverImage()}
-                      style={{
-                        position: "absolute",
-                        top: 2,
-                        right: 2,
-                        backgroundColor: "rgba(0,0,0,0.5)",
-                        borderRadius: 12,
-                        padding: 2,
-                        zIndex: 10,
-                      }}
-                    >
-                      <Ionicons name="close-circle" size={18} color="#FFF" />
-                    </TouchableOpacity>
-                  </TouchableOpacity>
-                ) : null}
-                {gallery.map((g, idx) => (
-                  <TouchableOpacity
-                    key={`${g.localUri}-${idx}`}
-                    onPress={() => openPhotoEditor("gallery", idx)}
-                    style={{
-                      width: 100,
-                      height: 70,
-                      borderRadius: 8,
-                      overflow: "hidden",
-                      borderWidth: 1,
-                      borderColor: g.uploading ? theme.textMuted : theme.likeBoxBackground,
-                    }}
-                  >
-                    <View
-                      style={{
-                        flex: 1,
-                        backgroundColor: theme.background,
-                        opacity: g.uploading ? 0.6 : 1,
-                      }}
-                    >
-                      {/* @ts-ignore */}
-                      <Image
-                        source={{ uri: g.localUri }}
-                        style={{ width: "100%", height: "100%" }}
-                        resizeMode="cover"
-                      />
-                      {g.uploading && (
-                        <View style={{ ...StyleSheet.absoluteFillObject, justifyContent: "center", alignItems: "center" }}>
-                          <ActivityIndicator size="small" color={theme.accent} />
-                        </View>
-                      )}
-                    </View>
-
-                    {!g.uploading && (
-                      <TouchableOpacity
-                        onPress={() => removeGalleryImage(idx)}
-                        style={{
-                          position: "absolute",
-                          top: 2,
-                          right: 2,
-                          backgroundColor: "rgba(0,0,0,0.5)",
-                          borderRadius: 12,
-                          padding: 2,
-                          zIndex: 10,
-                        }}
-                      >
-                        <Ionicons name="close-circle" size={18} color="#FFF" />
-                      </TouchableOpacity>
-                    )}
-
-                    {g.uploading && (
-                      <View style={{ position: "absolute", bottom: 2, right: 4 }}>
-                        <Text style={{ color: theme.text, fontSize: 10 }}>{g.progress ?? 0}%</Text>
-                      </View>
-                    )}
-                    {!g.uploading && !g.url && (
-                      <View style={{ position: "absolute", bottom: 2, right: 4 }}>
-                        <TouchableOpacity
-                          onPress={() => retryGalleryUpload(idx)}
-                          style={{
-                            backgroundColor: theme.accent,
-                            paddingHorizontal: 6,
-                            paddingVertical: 2,
-                            borderRadius: 999,
-                          }}
-                        >
-                          <Text style={{ color: theme.buttonText, fontSize: 10 }}>Reintentar</Text>
-                        </TouchableOpacity>
-                      </View>
-                    )}
-                  </TouchableOpacity>
-                ))}
-              </View>
-              {(coverLocalUri || coverImage || gallery.length > 0) && (
-                <View style={{ marginTop: 8, flexDirection: "row", alignItems: "center", justifyContent: "center" }}>
-                  <Ionicons name="information-circle-outline" size={16} color={theme.textMuted} style={{ marginRight: 4 }} />
-                  <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: "center" }}>
-                    Toca una foto para editarla
-                  </Text>
-                </View>
-              )}
-            </View>
-
-            {/* Video Walkaround Section */}
-            <View style={{ marginTop: 16, borderTopWidth: 1, borderTopColor: theme.likeBoxBackground, paddingTop: 16 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                    <Text style={{ color: theme.text, fontSize: 15, fontWeight: "600" }}>Video Walkaround</Text>
-                    {!videoUri && (
-                         <View style={{ backgroundColor: theme.badgeBackground, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4 }}>
-                            <Text style={{ color: theme.accent, fontSize: 10, fontWeight: "700" }}>PRO</Text>
-                        </View>
-                    )}
-                </View>
-                
-                {!videoUri ? (
-                <TouchableOpacity
-                    onPress={pickVideoAndUpload}
-                    disabled={videoUploading}
-                    style={{
-                        borderWidth: 1,
-                        borderColor: theme.likeBoxBackground,
-                        borderStyle: 'dashed',
-                        backgroundColor: theme.inputBackground,
-                        paddingVertical: 24,
-                        alignItems: 'center',
-                        borderRadius: 10,
-                    }}
-                >
-                    {videoUploading ? (
-                         <ActivityIndicator size="large" color={theme.accent} />
-                    ) : (
-                         <Ionicons name="videocam-outline" size={32} color={theme.textMuted} />
-                    )}
-                    <Text style={{ color: theme.textMuted, marginTop: 8, fontWeight: "500" }}>
-                        {videoUploading ? `Subiendo video... ${videoProgress}%` : "Subir video (máx 60s)"}
-                    </Text>
-                </TouchableOpacity>
-            ) : (
-                <View style={{ width: '100%', height: 200, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: theme.likeBoxBackground, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center' }}>
-                     <Video
-                        source={{ uri: videoUri }}
-                        style={{ width: '100%', height: '100%' }}
-                        useNativeControls
-                        resizeMode={ResizeMode.COVER}
-                        isLooping={false}
-                        shouldPlay={true}
-                        isMuted={true}
-                     />
-                     
-                     <TouchableOpacity 
-                        onPress={removeVideo}
-                        style={{ position: "absolute", top: 8, right: 8, backgroundColor: "rgba(0,0,0,0.5)", borderRadius: 12, padding: 4, zIndex: 10 }}
-                    >
-                        <Ionicons name="close" size={20} color="#FFF" />
-                    </TouchableOpacity>
-                </View>
-            )}
-            </View>
-          </View>
-
-          <View style={{ marginBottom: 20 }}>
-            <Text style={{ color: theme.accent, fontSize: 16, fontWeight: "700", marginBottom: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>Calidad de publicación</Text>
-            <View style={{ borderRadius: 12, backgroundColor: theme.card, padding: 12, flexDirection: "row", alignItems: "center" }}>
-              <View style={{ width: 64, height: 64, borderRadius: 32, borderWidth: 4, borderColor: publicationQuality.levelColor, alignItems: "center", justifyContent: "center", marginRight: 12 }}>
-                <Text style={{ color: publicationQuality.levelColor, fontSize: 20, fontWeight: "800" }}>{publicationQuality.score}</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: theme.text, fontSize: 14, fontWeight: "700", marginBottom: 4 }}>
-                  {publicationQuality.level === "Excelente"
-                    ? "Tu publicación está lista para destacar."
-                    : publicationQuality.level === "Buena"
-                    ? "Tu publicación está bien, pero podés mejorarla."
-                    : "Completá algunos datos más para atraer más interesados."}
-                </Text>
-                {publicationQuality.suggestions.length > 0 && (
-                  <View style={{ marginTop: 4 }}>
-                    {publicationQuality.suggestions.map((tip, idx) => (
-                      <View key={idx} style={{ flexDirection: "row", alignItems: "flex-start", marginBottom: 2 }}>
-                        <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: theme.textMuted, marginTop: 7, marginRight: 6 }} />
-                        <Text style={{ color: theme.textMuted, fontSize: 12, flex: 1 }}>{tip}</Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
-              </View>
-            </View>
-          </View>
-
-        <TouchableOpacity
-          onPress={handleSubmit}
-          disabled={!canSubmit}
-          style={{
-            marginTop: 8,
-            backgroundColor: !canSubmit ? theme.textMuted : theme.accent,
-            borderRadius: 999,
-            paddingVertical: 14,
-            alignItems: "center",
-          }}
-        >
-          <Text
-            style={{
-              color: theme.buttonText,
-              fontSize: 16,
-              fontWeight: "700",
-            }}
-          >
-            {!canSubmit ? "Completar datos y subir fotos" : loading ? "Publicando..." : "Publicar auto"}
-          </Text>
-        </TouchableOpacity>
-        {process.env.EXPO_PUBLIC_ENABLE_CATALOG_UPLOAD === "1" && (
-          <View style={{ marginTop: 8, alignItems: "flex-end" }}>
-            <TouchableOpacity onPress={uploadCatalogToFirestore} style={{ backgroundColor: theme.primary, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 }}>
-              <Text style={{ color: theme.buttonText, fontWeight: "600" }}>Cargar catálogo (dev)</Text>
-            </TouchableOpacity>
+  const photoTile = (p: { key: string; uri: string; label: string; busy: boolean; progress: number; failed: boolean; onEdit: () => void; onRemove: () => void; onRetry: () => void }) => (
+    <View key={p.key} style={{ width: tile, gap: 5 }}>
+      <Pressable onPress={p.onEdit} disabled={p.busy} accessibilityRole="button" accessibilityLabel={`Editar foto: ${p.label}`} style={{ height: Math.round(tile * 0.75), borderRadius: 14, overflow: "hidden", backgroundColor: theme.inputBackground }}>
+        <ExpoImage source={{ uri: p.uri }} style={{ width: "100%", height: "100%" }} contentFit="cover" />
+        {p.busy && (
+          <View style={{ ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center", gap: 4, backgroundColor: "rgba(17,24,39,0.55)" }}>
+            <ActivityIndicator size="small" color="#FFFFFF" />
+            <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>{p.progress}%</Text>
           </View>
         )}
-        {/* Reintentar portada legacy eliminado: la portada se vuelve a subir automáticamente al editar */}
-        </KeyboardAwareScrollView>
-      </WebContainer>
+      </Pressable>
+      {p.failed && (
+        <Pressable onPress={p.onRetry} accessibilityRole="button" accessibilityLabel={`Volver a subir: ${p.label}`} style={{ position: "absolute", top: 0, left: 0, width: tile, height: Math.round(tile * 0.75), borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(17,24,39,0.7)" }}>
+          <Ionicons name="refresh" size={20} color="#FFFFFF" />
+          <Text style={{ color: "#FFFFFF", fontSize: 13, fontWeight: "700" }}>Reintentar</Text>
+        </Pressable>
+      )}
+      {!p.busy && (
+        <Pressable onPress={p.onRemove} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Sacar foto: ${p.label}`} style={{ position: "absolute", top: 4, right: 4, width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(17,24,39,0.75)" }}>
+          <Ionicons name="close" size={18} color="#FFFFFF" />
+        </Pressable>
+      )}
+      <Text numberOfLines={1} style={{ textAlign: "center", color: theme.text, fontSize: 13, fontWeight: "600" }}>{p.label}</Text>
+    </View>
+  );
+  const shotLabel = (key?: string) => SHOTS.find((s) => s.key === key)?.label;
+
+  const photosStep = (
+    <>
+      <View style={[card, { gap: 14 }]}>
+        <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 10 }}>
+          {cardTitle("8 tomas que venden")}
+          <Text style={{ color: theme.textMuted, fontSize: 15, fontWeight: "700" }}>{photoCount > SHOTS.length ? `${photoCount} fotos` : `${photoCount} de ${SHOTS.length}`}</Text>
+        </View>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 10, rowGap: 12 }}>
+          {hasCover && photoTile({
+            key: "cover", uri: coverLocalUri || coverImage, label: "Portada", busy: coverUploading, progress: coverProgress, failed: !coverUploading && !coverImage,
+            onEdit: () => setEditing({ type: "cover", index: 0 }), onRemove: removeCoverImage, onRetry: () => scheduleCoverUpload(coverLocalUri),
+          })}
+          {!hasCover && gallery.length > 0 && (
+            <Pressable onPress={() => pickImageAndUpload("cover")} accessibilityRole="button" accessibilityLabel="Elegir la portada" style={{ width: tile, gap: 5 }}>
+              <View style={{ height: Math.round(tile * 0.75), borderRadius: 14, borderWidth: 2, borderStyle: "dashed", borderColor: theme.accent, alignItems: "center", justifyContent: "center" }}>
+                <Ionicons name="add" size={24} color={theme.accent} />
+              </View>
+              <Text style={{ textAlign: "center", color: theme.accent, fontSize: 13, fontWeight: "700" }}>Portada</Text>
+            </Pressable>
+          )}
+          {gallery.map((g, i) => photoTile({
+            key: `${g.localUri}-${i}`, uri: g.localUri, label: shotLabel(g.shot) || `Foto ${i + 2}`, busy: g.uploading, progress: g.progress ?? 0, failed: !g.uploading && !g.url,
+            onEdit: () => setEditing({ type: "gallery", index: i }), onRemove: () => removeGalleryImage(i), onRetry: () => retryGalleryUpload(i),
+          }))}
+          {pendingShots.map((s) => (
+            <Pressable key={s.key} onPress={() => openCamera(s.key)} accessibilityRole="button" accessibilityLabel={`Sacar la foto: ${s.label}`} style={({ pressed }) => ({ width: tile, gap: 5, opacity: pressed ? 0.6 : 1 })}>
+              <View style={{ height: Math.round(tile * 0.75), borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: theme.inputBackground, borderWidth: 1, borderColor: theme.badgeBorder }}>
+                <Ionicons name="camera-outline" size={24} color={theme.textMuted} />
+              </View>
+              <Text numberOfLines={1} style={{ textAlign: "center", color: theme.textMuted, fontSize: 13, fontWeight: "600" }}>{s.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>
+          {photoCount === 0 ? "La cámara te guía en cada toma. Podés saltear las que quieras." : "Tocá una foto para recortarla, tapar la patente o mejorarla."}
+        </Text>
+        {photoCount > 0 && (
+          <>
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              {button("Galería", () => pickImageAndUpload("gallery"), { icon: "images-outline", secondary: true, small: true, disabled: uploading })}
+              {button("Cámara", () => openCamera(pendingShots[0]?.key), { icon: "camera-outline", secondary: true, small: true, disabled: uploading })}
+            </View>
+            {hasCover && !coverUploading && (
+              <Pressable onPress={() => pickImageAndUpload("cover")} accessibilityRole="button" style={{ minHeight: 44, alignItems: "center", justifyContent: "center", marginVertical: -8 }}>
+                <Text style={{ color: theme.accent, fontSize: 15, fontWeight: "700" }}>Cambiar la portada</Text>
+              </Pressable>
+            )}
+          </>
+        )}
+      </View>
+
+      <View style={[card, { gap: 12 }]}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+          {cardTitle("Video")}
+          {!canUploadVideo(sellerProfile?.plan || "free") && (
+            <View style={{ backgroundColor: theme.accentSoft, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 99 }}>
+              <Text style={{ color: theme.accentSoftText, fontSize: 13, fontWeight: "700" }}>Plan PRO</Text>
+            </View>
+          )}
+        </View>
+        {videoUri ? (
+          <View style={{ height: 200, borderRadius: 16, overflow: "hidden", backgroundColor: "#000000" }}>
+            <Video source={{ uri: videoUri }} style={{ width: "100%", height: "100%" }} useNativeControls resizeMode={ResizeMode.COVER} isLooping={false} shouldPlay isMuted />
+            <Pressable onPress={removeVideo} hitSlop={6} accessibilityRole="button" accessibilityLabel="Sacar el video" style={{ position: "absolute", top: 8, right: 8, width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(17,24,39,0.75)" }}>
+              <Ionicons name="close" size={20} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        ) : (
+          <>
+            <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>Una vuelta alrededor del auto, de hasta 60 segundos. Es opcional.</Text>
+            <View style={{ flexDirection: "row" }}>
+              {button(videoUploading ? `Subiendo el video… ${videoProgress}%` : "Elegir un video", pickVideoAndUpload, { icon: "videocam-outline", secondary: true, small: true, disabled: videoUploading })}
+            </View>
+          </>
+        )}
+      </View>
+    </>
+  );
+
+  // Paso 2: datos
+  const lacksKm = showMissing && !km;
+  const dataStep = (
+    <>
+      <View style={[card, { paddingVertical: 4 }]}>
+        {row("brand", { required: true })}
+        {row("model", { required: true, blocked: !brand && "Primero la marca" })}
+        {row("year", { required: true })}
+        {row("version", { blocked: !model && "Primero el modelo" })}
+        <View style={[rowStyle, line()]}>
+          <Text style={{ width: 104, color: lacksKm ? errorColor : theme.textMuted, fontSize: 15, fontWeight: "600" }}>Kilómetros</Text>
+          <TextInput
+            value={km ? Number(km).toLocaleString("es-AR") : ""}
+            onChangeText={(t) => setKm(t.replace(/\D/g, "").slice(0, 7))}
+            keyboardType="number-pad"
+            inputAccessoryViewButtonLabel="Listo"
+            accessibilityLabel="Kilómetros"
+            placeholder="Ej: 35.000"
+            placeholderTextColor={lacksKm ? errorColor : theme.textMuted}
+            style={{ flex: 1, minWidth: 0, minHeight: 44, padding: 0, marginRight: 28, textAlign: "right", color: theme.text, fontSize: 16, fontFamily: "Inter_800ExtraBold" }}
+          />
+        </View>
+        {row("fuel")}
+        {row("gearbox")}
+        {row("body", { last: true })}
+      </View>
+
+      <View style={[card, { paddingBottom: 4 }]}>
+        {cardTitle("Dónde está")}
+        {row("province", { required: true })}
+        {row("city", { required: true, blocked: !province && "Primero la provincia", last: true })}
+      </View>
+
+      <View style={[card, { paddingBottom: 4 }]}>
+        {cardTitle("Historial y papeles")}
+        <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20, marginTop: 4 }}>Marcá solo lo que puedas mostrar.</Text>
+        {toggle("Único dueño", singleOwner, setSingleOwner)}
+        {toggle("Services oficiales", serviceRecords, setServiceRecords)}
+        {toggle("VTV al día", vtvValid, setVtvValid)}
+        {toggle("Papeles al día", papersUpToDate, setPapersUpToDate)}
+        {toggle("En garantía", warranty, setWarranty)}
+        {toggle("Transferible 100% online (RUNA)", transferibleOnline, setTransferibleOnline, { last: true, hint: "Está a tu nombre como persona, sin prendas ni deudas, y tenés o vas a sacar firma digital." })}
+      </View>
+
+      <View style={[card, { gap: 12 }]}>
+        {cardTitle("Descripción")}
+        <TextInput
+          value={details}
+          onChangeText={setDetails}
+          accessibilityLabel="Descripción del auto"
+          placeholder="Contá el estado, los services, los extras…"
+          placeholderTextColor={theme.textMuted}
+          multiline
+          submitBehavior="blurAndSubmit"
+          returnKeyType="done"
+          style={[inputStyle, { minHeight: 130, lineHeight: 22, textAlignVertical: "top" }]}
+        />
+        <View style={{ flexDirection: "row" }}>
+          {button(loadingAI ? "Escribiendo…" : details.trim() ? "Escribirla de nuevo con IA" : "Escribirla con IA", generateDescription, { icon: "sparkles", secondary: true, small: true, disabled: loadingAI })}
+        </View>
+      </View>
+
+      <View style={[card, { gap: 10 }]}>
+        {cardTitle("Patente")}
+        <TextInput
+          value={licensePlate}
+          onChangeText={(t) => setLicensePlate(t.toUpperCase().slice(0, 10))}
+          accessibilityLabel="Patente, opcional"
+          placeholder="AB123CD"
+          placeholderTextColor={theme.textMuted}
+          autoCorrect={false}
+          autoCapitalize="characters"
+          returnKeyType="done"
+          style={[inputStyle, { minHeight: 50 }]}
+        />
+        <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>Es opcional y no se muestra en la publicación.</Text>
+      </View>
+    </>
+  );
+
+  // Paso 3: precio y revisión
+  const market = priceSuggestion;
+  const hasMarket = !market.loading && market.avg > 0;
+  const priceNumber = Number(price) || 0;
+  const priceTag = getPriceTag(priceNumber, market, true);
+  const tooHigh = hasMarket && priceNumber > market.max * 1.5;
+  const suggested = roundPrice(market.avg, currency);
+  const range = [market.min, market.max].map((n) => money(roundPrice(n, currency), currency));
+  const pendingTips = listingQuality.checks.filter((c) => !c.ok).slice(0, 3);
+  const aiPrice = valuationResult ? Math.round((valuationResult.priceMin + valuationResult.priceMax) / 2) : 0;
+
+  const priceStep = (
+    <>
+      <View style={[card, { gap: 14 }]}>
+        <View accessibilityRole="radiogroup" style={{ flexDirection: "row", padding: 4, borderRadius: 18, backgroundColor: theme.inputBackground }}>
+          {([["ARS", "En pesos"], ["USD", "En dólares"]] as const).map(([value, label]) => {
+            const active = currency === value;
+            return (
+              <Pressable
+                key={value}
+                onPress={() => { if (!active) { setCurrency(value); setValuationResult(null); } }}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: active ? theme.ink : "transparent" }}
+              >
+                <Text style={{ color: active ? "#FFFFFF" : theme.textMuted, fontSize: 15, fontWeight: "700" }}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 }}>
+          <Text style={{ color: priceNumber ? theme.price : theme.textMuted, fontSize: 30, fontWeight: "800" }}>{currency === "USD" ? "US$" : "$"}</Text>
+          <TextInput
+            value={price ? Number(price).toLocaleString("es-AR") : ""}
+            onChangeText={(t) => setPrice(t.replace(/\D/g, "").replace(/^0+/, "").slice(0, 10))}
+            keyboardType="number-pad"
+            inputAccessoryViewButtonLabel="Listo"
+            accessibilityLabel={currency === "USD" ? "Precio en dólares" : "Precio en pesos"}
+            placeholder="0"
+            placeholderTextColor={theme.textMuted}
+            style={{ minWidth: 40, maxWidth: "85%", minHeight: 56, color: theme.price, fontSize: price.length > 9 ? 30 : 36, letterSpacing: -1.2, fontFamily: "Inter_800ExtraBold" }}
+          />
+        </View>
+        {market.loading ? (
+          <Text style={{ color: theme.textMuted, fontSize: 14, textAlign: "center" }}>Buscando el precio de guía…</Text>
+        ) : hasMarket ? (
+          <>
+            {tooHigh ? (
+              <Text accessibilityLiveRegion="polite" style={{ color: errorColor, fontSize: 15, lineHeight: 21, fontWeight: "600" }}>Está muy por encima de lo que vale este auto. Con este precio no se puede publicar.</Text>
+            ) : priceTag ? (
+              <PriceMeter tag={priceTag} market={market} />
+            ) : priceNumber > 0 ? (
+              <Text accessibilityLiveRegion="polite" style={{ color: errorColor, fontSize: 15, lineHeight: 21, fontWeight: "600" }}>Está muy por debajo de lo que vale este auto. Fijate que no falte un número.</Text>
+            ) : null}
+            <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>
+              {market.source === "listings"
+                ? `${market.count} autos parecidos en MatchCars van de ${range[0]} a ${range[1]}.`
+                : range[0] === range[1]
+                  ? `La guía de enero de 2026 marca ${range[0]} para un ${model} ${year}.`
+                  : `La guía de enero de 2026 va de ${range[0]} a ${range[1]} para un ${model} ${year}, según la versión.`}
+            </Text>
+            {suggested !== priceNumber && (
+              <View style={{ flexDirection: "row" }}>
+                {button(`Usar ${money(suggested, currency)}`, () => setPrice(String(suggested)), { secondary: true, small: true })}
+              </View>
+            )}
+          </>
+        ) : (
+          <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>
+            {brand && model && year ? "No tenemos precio de guía para este auto. Poné el que te parezca justo." : "Cargá la marca, el modelo y el año, y te mostramos el precio de guía."}
+          </Text>
+        )}
+      </View>
+
+      {!!coverImage && (
+        <View style={[card, { gap: 12 }]}>
+          {cardTitle("Tasación con tus fotos")}
+          {valuationResult ? (
+            <>
+              <Text style={{ color: theme.price, fontSize: 20, fontWeight: "800", letterSpacing: -0.5 }}>De {money(valuationResult.priceMin, currency)} a {money(valuationResult.priceMax, currency)}</Text>
+              <Text style={{ color: theme.text, fontSize: 15, fontWeight: "700" }}>Estado: {valuationResult.conditionLabel}, {valuationResult.conditionScore} de 10</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>{valuationResult.priceRationale}</Text>
+              {valuationResult.issues.map((issue, i) => (
+                <View key={i} style={{ flexDirection: "row", gap: 8 }}>
+                  <Ionicons name="alert-circle-outline" size={18} color={theme.accent} />
+                  <Text style={{ flex: 1, color: theme.text, fontSize: 14, lineHeight: 20 }}>{issue}</Text>
+                </View>
+              ))}
+              <View style={{ flexDirection: "row" }}>
+                {aiPrice !== priceNumber
+                  ? button(`Usar ${money(aiPrice, currency)}`, () => setPrice(String(aiPrice)), { secondary: true, small: true })
+                  : button("Volver a analizar", analyzePhotos, { icon: "refresh", secondary: true, small: true, disabled: valuationLoading })}
+              </View>
+            </>
+          ) : (
+            <>
+              <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>La inteligencia artificial mira el estado del auto en tus fotos y te sugiere un precio. Es gratis.</Text>
+              <View style={{ flexDirection: "row" }}>
+                {button(valuationLoading ? "Mirando las fotos…" : "Analizar mis fotos", analyzePhotos, { icon: "sparkles", secondary: true, small: true, disabled: valuationLoading || uploading })}
+              </View>
+            </>
+          )}
+        </View>
+      )}
+
+      <View style={[card, { paddingBottom: 4 }]}>
+        {cardTitle("Condiciones")}
+        {toggle("Precio conversable", negotiablePrice, setNegotiablePrice)}
+        {toggle("Acepto permuta", acceptsTradeIn, setAcceptsTradeIn)}
+        {acceptsTradeIn && (
+          <View style={[{ gap: 6, paddingVertical: 12 }, line()]}>
+            <Text style={{ color: theme.textMuted, fontSize: 14, fontWeight: "600" }}>¿Qué buscás a cambio? (opcional)</Text>
+            <TextInput value={tradeInWanted} onChangeText={setTradeInWanted} accessibilityLabel="Qué buscás a cambio" placeholder="Ej: una SUV más nueva" placeholderTextColor={theme.textMuted} maxLength={120} returnKeyType="done" style={[inputStyle, { minHeight: 50 }]} />
+          </View>
+        )}
+        {toggle("Entrega inmediata", immediateDelivery, setImmediateDelivery)}
+        {toggle("Financiación posible", acceptsFinancing, setAcceptsFinancing, { hint: acceptsFinancing ? "El anticipo y las cuotas se cargan después, desde Mis autos." : undefined })}
+        {row("reason", { last: true })}
+      </View>
+
+      <View style={[card, { gap: 14 }]}>
+        {cardTitle(missingBefore.length ? "Todavía falta" : "Así va tu publicación")}
+        {missingBefore.map((m) => (
+          <Pressable key={m.label} onPress={() => { goTo(m.step); setShowMissing(true); }} accessibilityRole="button" style={({ pressed }) => ({ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10, opacity: pressed ? 0.6 : 1 })}>
+            <Ionicons name="alert-circle" size={20} color={errorColor} />
+            <Text style={{ flex: 1, color: theme.text, fontSize: 16, fontWeight: "600" }}>{m.label[0].toUpperCase() + m.label.slice(1)}</Text>
+            <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+          </Pressable>
+        ))}
+        {hasCover && (
+          <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
+            <ExpoImage source={{ uri: coverLocalUri || coverImage }} style={{ width: 96, height: 72, borderRadius: 14, backgroundColor: theme.inputBackground }} contentFit="cover" />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text numberOfLines={2} style={{ color: theme.title, fontSize: 17, fontWeight: "800", letterSpacing: -0.4 }}>{[brand, model, year].filter(Boolean).join(" ") || "Tu auto"}</Text>
+              <Text numberOfLines={1} style={{ color: theme.textMuted, fontSize: 14 }}>{[km && `${Number(km).toLocaleString("es-AR")} km`, city].filter(Boolean).join(" · ")}</Text>
+              {priceNumber > 0 && <Text style={{ color: theme.price, fontSize: 17, fontWeight: "800" }}>{money(priceNumber, currency)}</Text>}
+            </View>
+          </View>
+        )}
+        <View style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+            <Text style={{ color: theme.text, fontSize: 15, fontWeight: "700" }}>Completa al</Text>
+            <Text style={{ color: theme.text, fontSize: 15, fontWeight: "800" }}>{listingQuality.score}%</Text>
+          </View>
+          <View style={{ height: 8, borderRadius: 4, backgroundColor: theme.badgeBorder, overflow: "hidden" }}>
+            <View style={{ width: `${listingQuality.score}%`, height: 8, backgroundColor: theme.accentBright }} />
+          </View>
+        </View>
+        {missingBefore.length === 0 && pendingTips.map((c) => (
+          <View key={c.label}>
+            <Text style={{ color: theme.text, fontSize: 15, fontWeight: "700" }}>{c.label}</Text>
+            {!!c.hint && <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>{c.hint}</Text>}
+          </View>
+        ))}
+      </View>
+    </>
+  );
+
+  const titles = [
+    photoCount === 0 ? <>Empecemos por las <Text style={accent}>fotos</Text>.</> : <>Van quedando <Text style={accent}>las fotos</Text>.</>,
+    <>Contanos <Text style={accent}>del auto</Text>.</>,
+    <>¿A cuánto <Text style={accent}>lo vendés</Text>?</>,
+  ];
+
+  return (
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <View style={{ width: "100%", maxWidth: 560, alignSelf: "center", paddingHorizontal: 16, paddingBottom: 8, gap: 4 }}>
+        <View style={{ minHeight: 48, flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Pressable onPress={leave} accessibilityRole="button" accessibilityLabel="Cerrar la publicación" style={{ width: 44, height: 44, marginLeft: -10, alignItems: "center", justifyContent: "center" }}>
+            <Ionicons name="close" size={28} color={theme.text} />
+          </Pressable>
+          <Text numberOfLines={1} style={{ flex: 1, color: theme.title, fontSize: 17, fontWeight: "700" }}>{brand && model ? `Tu ${brand} ${model} ${year}`.trim() : "Publicar tu auto"}</Text>
+        </View>
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 5 }}>
+          {["Fotos", "Datos", "Precio"].map((label, i) => (
+            <Pressable key={label} onPress={() => goTo(i)} accessibilityRole="tab" accessibilityLabel={`Paso ${i + 1} de 3: ${label}`} accessibilityState={{ selected: step === i }} style={{ flex: 1, minHeight: 44, justifyContent: "center", gap: 6 }}>
+              <View style={{ height: 6, borderRadius: 3, backgroundColor: i <= step ? theme.accentBright : theme.badgeBorder }} />
+              <Text style={{ textAlign: "center", color: step === i ? theme.text : theme.textMuted, fontSize: 14, fontWeight: step === i ? "800" : "600" }}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+
+      <KeyboardAwareScrollView
+        key={step}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ width: "100%", maxWidth: 560, alignSelf: "center", padding: 16, paddingTop: 6, paddingBottom: 24, gap: 14 }}
+        keyboardShouldPersistTaps="handled"
+        enableOnAndroid
+        extraScrollHeight={Platform.OS === "ios" ? 60 : 0}
+        keyboardDismissMode="on-drag"
+      >
+        <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>{titles[step]}</Text>
+        {[photosStep, dataStep, priceStep][step]}
+        {process.env.EXPO_PUBLIC_ENABLE_CATALOG_UPLOAD === "1" && (
+          <Pressable onPress={uploadCatalogToFirestore} style={{ alignSelf: "flex-end", padding: 12 }}>
+            <Text style={{ color: theme.text, fontWeight: "600" }}>Cargar catálogo (dev)</Text>
+          </Pressable>
+        )}
+      </KeyboardAwareScrollView>
+
+      <View style={{ backgroundColor: theme.card, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 12, paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 12) }}>
+        <View style={{ width: "100%", maxWidth: 528, alignSelf: "center", gap: 10 }}>
+          {showMissing && missingHere.length > 0 && (
+            <Text accessibilityLiveRegion="polite" style={{ color: errorColor, fontSize: 14, lineHeight: 19, fontWeight: "600", textAlign: "center" }}>Te falta: {missingHere.map((m) => m.label).join(", ")}.</Text>
+          )}
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            {step === 0 && photoCount === 0 ? (
+              <>
+                {button("Galería", () => pickImageAndUpload("gallery"), { secondary: true })}
+                {button("Abrir cámara", () => openCamera(), { icon: "camera" })}
+              </>
+            ) : step < 2 ? (
+              button("Seguir", next)
+            ) : missing.length > 0 ? (
+              button(priceNumber > 0 || missingBefore.length > 0 ? "Completar lo que falta" : "Poné el precio para publicar", () => { goTo(missing[0].step); setShowMissing(true); }, { disabled: missing[0].step === 2 })
+            ) : (
+              button(loading ? "Publicando…" : uploading ? "Subiendo las fotos…" : "Publicar mi auto", handleSubmit, { disabled: loading || uploading || tooHigh })
+            )}
+          </View>
+        </View>
+      </View>
+
+      <Modal visible={!!picking} transparent animationType="slide" onRequestClose={() => setPicking(null)}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(17,24,39,0.55)" }}>
+          <Pressable style={{ flex: 1, minHeight: 40 }} onPress={() => setPicking(null)} accessibilityRole="button" accessibilityLabel="Cerrar" />
+          {picking && (
+            <View style={{ flexShrink: 1, height: pickers[picking].options.length > 8 || pickers[picking].search ? "80%" : 90 + pickers[picking].options.length * 52 + insets.bottom, width: "100%", maxWidth: 560, alignSelf: "center", overflow: "hidden", backgroundColor: theme.card, borderTopLeftRadius: 26, borderTopRightRadius: 26 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingLeft: 20, paddingRight: 8, paddingTop: 10 }}>
+                <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 22, fontWeight: "800", letterSpacing: -0.6 }}>{pickers[picking].title}</Text>
+                <Pressable onPress={() => setPicking(null)} accessibilityRole="button" accessibilityLabel="Cerrar la lista" style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+                  <Ionicons name="close" size={24} color={theme.text} />
+                </Pressable>
+              </View>
+              <SelectionModal
+                key={picking}
+                visible
+                variant="embedded"
+                title=""
+                searchable={!!pickers[picking].search}
+                allowAdd={!!pickers[picking].add}
+                placeholder={`Buscar ${pickers[picking].title.toLowerCase()}`}
+                options={pickers[picking].options}
+                value={pickers[picking].value}
+                onSelect={pickers[picking].onSelect}
+                onClose={() => setPicking(null)}
+              />
+            </View>
+          )}
+        </KeyboardAvoidingView>
+      </Modal>
       <CustomAlert
         visible={alertConfig.visible}
         title={alertConfig.title}
@@ -3488,694 +2110,18 @@ export default function AddCarScreen() {
         cancelText={alertConfig.cancelText}
         onClose={handleConfirm}
       />
-      {editorVisible && (
-        <GestureHandlerRootView
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            zIndex: 100,
-          }}
-        >
-          <View
-            style={{
-              flex: 1,
-              backgroundColor: "rgba(0,0,0,0.8)",
-              justifyContent: "center",
-              alignItems: "center",
-            }}
-          >
-            {/* Navigation Arrows for Gallery */}
-            {editorTarget?.type === "gallery" && editorTarget.index !== null && gallery.length > 1 && editorMode !== "draw" && (
-                <>
-                    {editorTarget.index > 0 && (
-                        <TouchableOpacity 
-                            onPress={handlePrevImage}
-                            style={{ 
-                                position: 'absolute', 
-                                left: 10, 
-                                top: '50%', 
-                                transform: [{translateY: -20}],
-                                zIndex: 10,
-                                backgroundColor: 'rgba(0,0,0,0.5)',
-                                padding: 8,
-                                borderRadius: 20
-                            }}
-                        >
-                            <Ionicons name="chevron-back" size={24} color="white" />
-                        </TouchableOpacity>
-                    )}
-                    {editorTarget.index < gallery.length - 1 && (
-                        <TouchableOpacity 
-                            onPress={handleNextImage}
-                            style={{ 
-                                position: 'absolute', 
-                                right: 10, 
-                                top: '50%', 
-                                transform: [{translateY: -20}],
-                                zIndex: 10,
-                                backgroundColor: 'rgba(0,0,0,0.5)',
-                                padding: 8,
-                                borderRadius: 20
-                            }}
-                        >
-                            <Ionicons name="chevron-forward" size={24} color="white" />
-                        </TouchableOpacity>
-                    )}
-                </>
-            )}
-
-             {editorMode === "crop" ? (
-              <View
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  justifyContent: "center",
-                  alignItems: "center",
-                  padding: 20,
-                }}
-              >
-                <Text
-                  style={{
-                    color: "white",
-                    fontSize: 18,
-                    fontWeight: "bold",
-                    marginBottom: 20,
-                  }}
-                >
-                  Ajustar Recorte
-                </Text>
-                <View
-                  style={{
-                    width: "100%",
-                    flex: 1,
-                    justifyContent: "center",
-                    alignItems: "center",
-                    marginBottom: 20,
-                  }}
-                >
-                  <GestureDetector gesture={cropGesture}>
-                    <View
-                      style={{
-                        width: "100%",
-                        aspectRatio: targetRatio,
-                        maxWidth: "100%",
-                        maxHeight: "80%",
-                        backgroundColor: "#000",
-                        overflow: "hidden",
-                        borderWidth: 1,
-                        borderColor: "rgba(255,255,255,0.3)",
-                      }}
-                      onLayout={(e) => {
-                        editorLayoutRef.current = e.nativeEvent.layout;
-                      }}
-                    >
-                      <Animated.Image
-                      source={{ uri: editorWorkingUri || editorOriginalUri || "" }}
-                      style={[
-                        {
-                          width: "100%",
-                          height: "100%",
-                        },
-                        cropAnimatedStyle,
-                      ]}
-                      resizeMode="cover"
-                    />
-                    </View>
-                  </GestureDetector>
-                  <Text style={{ color: "rgba(255,255,255,0.7)", marginTop: 10, fontSize: 12 }}>
-                    Pellizca para zoom y arrastra para ajustar
-                  </Text>
-                </View>
-
-                <View style={{ flexDirection: "row", gap: 10, marginBottom: 20 }}>
-                  {[
-                    { label: "1:1", ratio: 1 },
-                    { label: "4:3", ratio: 4/3 },
-                    { label: "16:9", ratio: 16/9 },
-                    { label: "Original", ratio: imageRatio || 4/3 },
-                  ].map((opt) => (
-                    <TouchableOpacity
-                      key={opt.label}
-                      onPress={() => {
-                        setTargetRatio(opt.ratio);
-                        resetCropValues();
-                      }}
-                      style={{
-                        paddingHorizontal: 12,
-                        paddingVertical: 6,
-                        borderRadius: 20,
-                        backgroundColor: Math.abs(targetRatio - opt.ratio) < 0.01 ? "white" : "#333",
-                        borderWidth: 1,
-                        borderColor: "rgba(255,255,255,0.2)"
-                      }}
-                    >
-                      <Text style={{ color: Math.abs(targetRatio - opt.ratio) < 0.01 ? "black" : "white", fontWeight: "600", fontSize: 12 }}>
-                        {opt.label}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <View style={{ flexDirection: "row", gap: 12 }}>
-                  <TouchableOpacity
-                    onPress={() => {
-                      setEditorMode("standard");
-                    }}
-                    style={{
-                      paddingHorizontal: 20,
-                      paddingVertical: 10,
-                      borderRadius: 8,
-                      backgroundColor: theme.card,
-                    }}
-                  >
-                    <Text style={{ color: theme.text }}>Cancelar</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={performCrop}
-                    style={{
-                      paddingHorizontal: 20,
-                      paddingVertical: 10,
-                      borderRadius: 8,
-                      backgroundColor: theme.accent,
-                    }}
-                  >
-                    <Text style={{ color: "white", fontWeight: "bold" }}>Aplicar</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ) : (
-              <View
-                style={{
-                  width: "100%",
-                  maxWidth: 420,
-                  backgroundColor: theme.card,
-                  borderRadius: 16,
-                  padding: 12,
-                }}
-              >
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: 8,
-              }}
-            >
-              <TouchableOpacity onPress={closePhotoEditor} style={{ padding: 4 }}>
-                <Ionicons name="close" size={22} color={theme.text} />
-              </TouchableOpacity>
-              <Text
-                style={{
-                  color: theme.text,
-                  fontSize: 16,
-                  fontWeight: "700",
-                  flex: 1,
-                  textAlign: "center",
-                }}
-                numberOfLines={1}
-              >
-                Editar foto
-              </Text>
-              <TouchableOpacity
-                onPress={savePhotoEditor}
-                disabled={!editorWorkingUri || editorBusy}
-                style={{
-                  paddingHorizontal: 12,
-                  paddingVertical: 6,
-                  borderRadius: 999,
-                  backgroundColor: !editorWorkingUri || editorBusy ? theme.textMuted : theme.accent,
-                }}
-              >
-                <Text
-                  style={{
-                    color: theme.buttonText,
-                    fontWeight: "600",
-                    fontSize: 12,
-                  }}
-                >
-                  Guardar
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <GestureDetector gesture={Gesture.Race(swipeGesture, paintGesture)}>
-            <View style={{ width: "100%", aspectRatio: imageRatio || 4 / 3, marginBottom: 12 }}>
-              <View
-                ref={editorViewRef}
-                collapsable={false}
-                onLayout={(e) => setEditorLayout(e.nativeEvent.layout)}
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  borderRadius: 12,
-                  overflow: "hidden",
-                  backgroundColor: "#000",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                {editorWorkingUri ? (
-                  <Image
-                    source={{ uri: editorWorkingUri }}
-                    style={{ width: "100%", height: "100%" }}
-                    resizeMode="cover"
-                  />
-                ) : editorOriginalUri ? (
-                  <Image
-                    source={{ uri: editorOriginalUri }}
-                    style={{ width: "100%", height: "100%" }}
-                    resizeMode="cover"
-                  />
-                ) : (
-                  <ActivityIndicator size="large" color={theme.accent} />
-                )}
-                {/* Painting Layer - Render whenever there are paths or we are painting */}
-                {(editorPaths.length > 0 || currentPath) && (
-                  <View style={StyleSheet.absoluteFill} pointerEvents="none">
-                    <Svg width="100%" height="100%">
-                      <G>
-                        {Array.isArray(editorPaths) && editorPaths.map((p, i) => (
-                          <Path
-                            key={i}
-                            d={p.path}
-                            stroke={p.color}
-                            strokeWidth={p.width}
-                            fill="none"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        ))}
-                        {currentPath && (
-                          <Path
-                            d={currentPath}
-                            stroke="#000000"
-                            strokeWidth={20}
-                            fill="none"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        )}
-                      </G>
-                    </Svg>
-                  </View>
-                )}
-
-                {/* Integrated Masks (Stickers) */}
-                {editorMode === "draw" && editorAutoMasks.map((mask, i) => (
-                    <StickerMask
-                      key={i}
-                      box={mask}
-                      type={mask.type}
-                      containerWidth={editorLayout.width}
-                      containerHeight={editorLayout.height}
-                      onUpdate={(newBox) => {
-                          setEditorAutoMasks(prev => {
-                              const next = [...prev];
-                              next[i] = { ...next[i], ...newBox };
-                              return next;
-                          });
-                      }}
-                    />
-                ))}
-              </View>
-
-              {/* Loading Overlay - OUTSIDE of editorViewRef to avoid baking it into the image */}
-              {editorBusy && (
-                <View
-                  style={{
-                    ...StyleSheet.absoluteFillObject,
-                    backgroundColor: "rgba(0,0,0,0.6)",
-                    justifyContent: "center",
-                    alignItems: "center",
-                    borderRadius: 12,
-                    zIndex: 200,
-                  }}
-                >
-                  <ActivityIndicator size="large" color={theme.accent} />
-                  <Text
-                    style={{
-                      color: "#FFF",
-                      marginTop: 12,
-                      fontSize: 14,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Procesando con IA...
-                  </Text>
-                </View>
-              )}
-            </View>
-            </GestureDetector>
-
-            <View
-              style={{
-                flexDirection: "row",
-                borderRadius: 999,
-                backgroundColor: themeName === "dark" ? "#1F2937" : "#E5E7EB",
-                padding: 4,
-                marginBottom: 16,
-                borderWidth: 1,
-                borderColor: themeName === "dark" ? "#374151" : "#D1D5DB",
-              }}
-            >
-              <TouchableOpacity
-                onPress={() => setEditorTab("basic")}
-                style={{
-                  flex: 1,
-                  paddingVertical: 10,
-                  borderRadius: 999,
-                  alignItems: "center",
-                  backgroundColor: editorTab === "basic" ? theme.accent : "transparent",
-                  elevation: editorTab === "basic" ? 2 : 0,
-                  shadowColor: "#000",
-                  shadowOpacity: editorTab === "basic" ? 0.2 : 0,
-                  shadowRadius: 4,
-                  shadowOffset: { width: 0, height: 2 },
-                }}
-              >
-                <Text
-                  style={{
-                    color: editorTab === "basic" ? "#FFFFFF" : (themeName === "dark" ? "#9CA3AF" : "#6B7280"),
-                    fontWeight: "800",
-                    fontSize: 13,
-                    textTransform: "uppercase",
-                  }}
-                >
-                  Básico
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => setEditorTab("pro")}
-                style={{
-                  flex: 1,
-                  paddingVertical: 10,
-                  borderRadius: 999,
-                  alignItems: "center",
-                  flexDirection: "row",
-                  justifyContent: "center",
-                  gap: 6,
-                  backgroundColor: editorTab === "pro" ? theme.accent : "transparent",
-                  elevation: editorTab === "pro" ? 2 : 0,
-                  shadowColor: "#000",
-                  shadowOpacity: editorTab === "pro" ? 0.2 : 0,
-                  shadowRadius: 4,
-                  shadowOffset: { width: 0, height: 2 },
-                }}
-              >
-                <Text
-                  style={{
-                    color: editorTab === "pro" ? "#FFFFFF" : (themeName === "dark" ? "#9CA3AF" : "#6B7280"),
-                    fontWeight: "800",
-                    fontSize: 13,
-                    textTransform: "uppercase",
-                  }}
-                >
-                  Pro
-                </Text>
-                <View
-                  style={{
-                    backgroundColor: editorTab === "pro" ? "#FFFFFF" : theme.accent,
-                    paddingHorizontal: 6,
-                    paddingVertical: 2,
-                    borderRadius: 6,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: editorTab === "pro" ? theme.accent : "#FFFFFF",
-                      fontSize: 10,
-                      fontWeight: "900",
-                    }}
-                  >
-                    IA
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            </View>
-
-            {editorTab === "basic" ? (
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                <TouchableOpacity
-                  onPress={() => applyEditorAction("rotateLeft")}
-                  disabled={editorBusy}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.card,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Rotar -90°
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => applyEditorAction("rotateRight")}
-                  disabled={editorBusy}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.card,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Rotar +90°
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => applyEditorAction("crop1x1")}
-                  disabled={editorBusy}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: Math.abs(targetRatio - 1) < 0.01 ? theme.accent : theme.likeBoxBackground,
-                    backgroundColor: Math.abs(targetRatio - 1) < 0.01 ? theme.accent : theme.card,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: Math.abs(targetRatio - 1) < 0.01 ? "#FFF" : theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    1:1
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => applyEditorAction("crop4x3")}
-                  disabled={editorBusy}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: Math.abs(targetRatio - 4/3) < 0.01 ? theme.accent : theme.likeBoxBackground,
-                    backgroundColor: Math.abs(targetRatio - 4/3) < 0.01 ? theme.accent : theme.card,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: Math.abs(targetRatio - 4/3) < 0.01 ? "#FFF" : theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    4:3
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => applyEditorAction("crop16x9")}
-                  disabled={editorBusy}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: Math.abs(targetRatio - 16/9) < 0.01 ? theme.accent : theme.likeBoxBackground,
-                    backgroundColor: Math.abs(targetRatio - 16/9) < 0.01 ? theme.accent : theme.card,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: Math.abs(targetRatio - 16/9) < 0.01 ? "#FFF" : theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    16:9
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => applyEditorAction("cropFree")}
-                  disabled={editorBusy}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.card,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Original
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => applyEditorAction("hidePlate")}
-                  disabled={editorBusy}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.card,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Tapar patente
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => applyEditorAction("reset")}
-                  disabled={editorBusy || !editorOriginalUri}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.card,
-                  }}
-                >
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Restablecer
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                <TouchableOpacity
-                  onPress={() => handleProEditorAction("blurPlate")}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.card,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 4,
-                  }}
-                >
-                  <Ionicons name="sparkles" size={14} color={theme.accent} />
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Tapar patente
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => handleProEditorAction("enhance")}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.card,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 4,
-                  }}
-                >
-                  <Ionicons name="sparkles-outline" size={14} color={theme.accent} />
-                  <Text
-                    style={{
-                      color: theme.text,
-                      fontSize: 12,
-                      fontWeight: "600",
-                    }}
-                  >
-                    Mejorar foto
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={openShowroomBackground}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 8,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: theme.likeBoxBackground,
-                    backgroundColor: theme.card,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 4,
-                  }}
-                >
-                  <Ionicons name="business-outline" size={14} color={theme.accent} />
-                  <Text style={{ color: theme.text, fontSize: 12, fontWeight: "600" }}>Fondo de concesionaria</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-          </View>
-          )}
-        </View>
-      </GestureHandlerRootView>
-      )}
-      {showroomPhoto && (
-        <ShowroomBackgroundModal
-          photoUrl={showroomPhoto.url}
-          onApply={applyShowroomPhoto}
-          onClose={() => setShowroomPhoto(null)}
+      {editing && !!editingUri && (
+        <PhotoEditor
+          key={`${editing.type}${editing.index}`}
+          uri={editingUri}
+          uploadedUrl={editing.type === "cover" ? coverImage : editedItem?.url}
+          title={editing.type === "cover" ? "Portada" : shotLabel(editedItem?.shot) ?? `Foto ${editing.index + 1}`}
+          plan={sellerProfile?.plan || "free"}
+          onSave={saveEditedPhoto}
+          onReplace={replaceEditedPhoto}
+          onPrev={editing.type === "gallery" && editing.index > 0 ? () => setEditing({ type: "gallery", index: editing.index - 1 }) : undefined}
+          onNext={editing.type === "gallery" && editing.index < gallery.length - 1 ? () => setEditing({ type: "gallery", index: editing.index + 1 }) : undefined}
+          onClose={() => setEditing(null)}
         />
       )}
     </SafeAreaView>

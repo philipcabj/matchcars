@@ -12,7 +12,8 @@ import { getFunctions, httpsCallable } from 'firebase/functions';
 import { ref, uploadBytes } from 'firebase/storage';
 import Papa from 'papaparse';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, ScrollView, TouchableOpacity, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 
 interface PreviewRow {
   id?: string;

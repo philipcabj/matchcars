@@ -1,0 +1,47 @@
+import type { Vehicle } from "@/types/vehicle";
+
+// Los documentos viejos y los nuevos guardan algunos datos en lugares distintos.
+export function toVehicle(id: string, data: any): Vehicle {
+  return {
+    id,
+    brand: data.brand,
+    model: data.model,
+    version: data.version ?? undefined,
+    year: data.year,
+    price: data.price,
+    currency: data.currency,
+    originalPrice: data.originalPrice ?? undefined,
+    priceHistory: data.priceHistory ?? undefined,
+    km: data.km,
+    coverImage: data.coverImage ?? data.images?.cover ?? data.images?.[0] ?? undefined,
+    additionalImages: data.additionalImages ?? data.images?.gallery ?? undefined,
+    city: data.location?.city ?? data.city,
+    province: data.location?.province ?? data.province,
+    location: data.location ? {
+      latitude: data.location.latitude ?? undefined,
+      longitude: data.location.longitude ?? undefined,
+      address: data.location.address ?? undefined,
+      city: data.location.city ?? undefined,
+      province: data.location.province ?? undefined,
+    } : undefined,
+    userId: data.userId,
+    userName: data.userName,
+    createdAt: data.createdAt,
+    published: data.published,
+    fuelType: data.fuelType ?? data.fuel,
+    bodyType: data.bodyType,
+    description: data.description ?? undefined,
+    acceptsTradeIn: !!(data.acceptsTradeIn || data.flags?.tradeIn || data.operationType === "swap"),
+    singleOwner: !!data.singleOwner,
+    serviceRecords: !!data.serviceRecords,
+    acceptsFinancing: data.acceptsFinancing,
+    financing: data.financing ?? undefined,
+    gearbox: data.gearbox ?? data.transmission ?? undefined,
+    isFeatured: data.isFeatured,
+    userPlan: data.userPlan,
+    status: data.status,
+    sellerRating: data.sellerRating,
+    sellerReviewCount: data.sellerReviewCount,
+    sellerTrustLevel: data.sellerTrustLevel,
+  };
+}

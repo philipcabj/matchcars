@@ -1,114 +1,93 @@
 import { CarCard } from "@/components/cards/carcard";
+import { CustomAlert } from "@/components/CustomAlert";
+import { Header } from "@/components/Header";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { GlowBackground } from "@/components/ui/GlowBackground";
+import { Text } from "@/components/ui/Text";
 import { useHistory } from "@/contexts/HistoryContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { db } from "@/lib/firebase";
-import { Vehicle } from "@/types/vehicle";
-import { Ionicons } from "@expo/vector-icons";
+import { toVehicle } from "@/lib/toVehicle";
+import type { Vehicle } from "@/types/vehicle";
 import { useRouter } from "expo-router";
-import { documentId, getDocs, query, where, collection } from "firebase/firestore";
+import { collection, documentId, getDocs, query, where } from "firebase/firestore";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, FlatList, Text, TouchableOpacity, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { ActivityIndicator, FlatList, Pressable, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+
+const HIDDEN = ["sold", "pending", "pending_review", "rejected", "blocked", "deleted"];
 
 export default function RecentlyViewedScreen() {
   const { viewedIds, clearHistory } = useHistory();
   const { theme } = useTheme();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
-    const fetchVehicles = async () => {
-      if (viewedIds.length === 0) {
-        setVehicles([]);
-        setLoading(false);
-        return;
-      }
+    let cancelled = false;
+    (async () => {
       try {
-        const chunks = [];
-        for (let i = 0; i < viewedIds.length; i += 10) {
-            chunks.push(viewedIds.slice(i, i + 10));
-        }
-
-        const allDocs: any[] = [];
-        for (const chunk of chunks) {
-            if (chunk.length === 0) continue;
-            const q = query(collection(db, "vehicles"), where(documentId(), "in", chunk));
-            const snap = await getDocs(q);
-            snap.forEach(d => allDocs.push({ id: d.id, ...d.data() }));
-        }
-        
-        // Sort by viewed order (viewedIds is ordered most recent first)
-        const sorted = viewedIds
-            .map(id => allDocs.find(v => v.id === id))
-            .filter(v => v !== undefined) as Vehicle[];
-
-        // Keep only active vehicles (no sold, blocked, rejected, deleted or unpublished)
-        const activeOnly = sorted.filter((v: any) => {
-          const status = v?.status;
-          const published = v?.published;
-          if (
-            status === "sold" ||
-            status === "pending" ||
-            status === "pending_review" ||
-            status === "rejected" ||
-            status === "blocked" ||
-            status === "deleted"
-          ) {
-            return false;
-          }
-          if (published === false) return false;
-          return true;
-        });
-
-        setVehicles(activeOnly);
-      } catch (e) {
-        console.error(e);
+        const chunks: string[][] = [];
+        for (let i = 0; i < viewedIds.length; i += 10) chunks.push(viewedIds.slice(i, i + 10));
+        const snaps = await Promise.all(chunks.map((ids) => getDocs(query(collection(db, "vehicles"), where(documentId(), "in", ids)))));
+        if (cancelled) return;
+        const docs = snaps.flatMap((s) => s.docs).filter((d) => !HIDDEN.includes(d.data().status) && d.data().published !== false);
+        // Lo último que viste va primero.
+        docs.sort((a, b) => viewedIds.indexOf(a.id) - viewedIds.indexOf(b.id));
+        setVehicles(docs.map((d) => toVehicle(d.id, d.data())));
+        setFailed(false);
+      } catch {
+        if (!cancelled) setFailed(true);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    };
-    
-    fetchVehicles();
+    })();
+    return () => { cancelled = true; };
   }, [viewedIds]);
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <View style={{ padding: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <TouchableOpacity onPress={() => router.back()}>
-                <Ionicons name="arrow-back" size={24} color={theme.text} />
-            </TouchableOpacity>
-            <Text style={{ fontSize: 20, fontWeight: '700', color: theme.text }}>Vistos Recientemente</Text>
-        </View>
-        {vehicles.length > 0 && (
-            <TouchableOpacity onPress={clearHistory}>
-                <Text style={{ color: theme.error, fontWeight: '600' }}>Borrar</Text>
-            </TouchableOpacity>
-        )}
-      </View>
-
-      {loading ? (
-        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-            <ActivityIndicator size="large" color={theme.accent} />
-        </View>
-      ) : (
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <GlowBackground />
+      <Header showBack transparent hideRightOptions />
+      {loading ? <ActivityIndicator color={theme.accent} style={{ flex: 1 }} /> : (
         <FlatList
-            data={vehicles}
-            keyExtractor={item => item.id}
-            renderItem={({ item }) => (
-                <View style={{ paddingHorizontal: 16 }}>
-                    <CarCard vehicle={item} />
+          data={vehicles}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <CarCard vehicle={item} horizontal compact hideLike />}
+          ListHeaderComponent={
+            <View style={{ gap: 4, marginBottom: 14 }}>
+              <Text accessibilityRole="header" style={{ color: theme.title, fontSize: 32, lineHeight: 37, fontWeight: "800", letterSpacing: -1.1 }}>Autos que <Text style={{ color: theme.accent }}>viste</Text></Text>
+              {vehicles.length > 0 && (
+                <View style={{ flexDirection: "row", alignItems: "center" }}>
+                  <Text style={{ flex: 1, color: theme.textMuted, fontSize: 15, lineHeight: 21 }}>Los que siguen en venta.</Text>
+                  <Pressable onPress={() => setConfirming(true)} accessibilityRole="button" accessibilityLabel="Borrar la lista de autos que viste" style={({ pressed }) => ({ minHeight: 44, justifyContent: "center", paddingLeft: 14, opacity: pressed ? 0.6 : 1 })}>
+                    <Text style={{ color: theme.accent, fontSize: 15, fontWeight: "700" }}>Borrar</Text>
+                  </Pressable>
                 </View>
-            )}
-            contentContainerStyle={{ paddingBottom: 20 }}
-            ListEmptyComponent={
-                <View style={{ padding: 32, alignItems: 'center' }}>
-                    <Text style={{ color: theme.textMuted, textAlign: 'center' }}>No tienes vehículos vistos recientemente.</Text>
-                </View>
-            }
+              )}
+            </View>
+          }
+          ListEmptyComponent={failed
+            ? <EmptyState icon="cloud-offline-outline" title="No pudimos cargar los autos" text="Revisá tu conexión y volvé a entrar." />
+            : <EmptyState icon="time-outline" title={viewedIds.length ? "Los que viste ya no están en venta" : "Todavía no viste ningún auto"} text="Cada auto que abras queda acá, por si querés volver a verlo." action={{ label: "Ver autos", onPress: () => router.push("/(tabs)") }} />}
+          contentContainerStyle={{ flexGrow: 1, width: "100%", maxWidth: 560, alignSelf: "center", paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 16) + 12 }}
         />
       )}
+      <CustomAlert
+        visible={confirming}
+        title="¿Borramos la lista?"
+        message="Se borra de este teléfono. Tus autos guardados no se tocan."
+        type="warning"
+        options={[
+          { text: "Borrar", onPress: () => { setConfirming(false); clearHistory(); } },
+          { text: "Cancelar", style: "cancel", onPress: () => setConfirming(false) },
+        ]}
+        onClose={() => setConfirming(false)}
+      />
     </SafeAreaView>
   );
 }

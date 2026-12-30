@@ -7,11 +7,11 @@ import React, { useState } from "react";
 import {
   Modal,
   ScrollView,
-  Text,
   TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
+import { Text } from "@/components/ui/Text";
 
 const PROVINCES = [
   "Buenos Aires", "CABA", "Córdoba", "Santa Fe", "Mendoza",
@@ -156,6 +156,7 @@ export function BuyerPreferencesModal({ visible, userId, initial, onSave, onDism
                 setBudgetMax(formatMiles(digits));
               }}
               keyboardType="numeric"
+              inputAccessoryViewButtonLabel="Listo"
               placeholder="Ej: 15.000"
               placeholderTextColor={theme.textMuted}
               style={{

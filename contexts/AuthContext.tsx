@@ -231,7 +231,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               id: firebaseUser.uid,
               firstName: "",
               lastName: "",
-              email,
               role: "user",
               plan: "free",
               initials: fallbackInitials,
@@ -340,7 +339,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       id: uid,
       firstName,
       lastName,
-      email: cleanEmail,
       role: "user",
       plan: "free",
       initials,
@@ -380,7 +378,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         error.code === "auth/user-not-found"
       ) {
         throw new Error(
-          "Credenciales inválidas. Revisá el correo y la contraseña."
+          "El mail o la contraseña no coinciden."
         );
       }
 
@@ -452,7 +450,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           id: fbUser.uid,
           firstName,
           lastName,
-          email,
           role: "user",
           plan: "free",
           initials,
@@ -503,7 +500,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           id: fbUser.uid,
           firstName,
           lastName,
-          email,
           role: "user",
           plan: "free",
           initials,
@@ -568,7 +564,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           id: aUser.uid,
           firstName,
           lastName,
-          email,
           role: "user",
           plan: "free",
           initials,

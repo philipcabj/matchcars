@@ -5,18 +5,17 @@ import { generateAndShareCard } from "@/lib/shareCard";
 import { Ionicons } from "@expo/vector-icons";
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Linking,
   Modal,
   Platform,
   Pressable,
   ScrollView,
   Share,
-  Text,
-  TouchableOpacity,
   useWindowDimensions,
   View,
 } from "react-native";
+import { Text } from "@/components/ui/Text";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 let QRCode: any = null;
 try {
@@ -38,6 +37,7 @@ export function ShareSheet({ visible, onClose, url, title, theme, shareCardData,
   const [cardVisible, setCardVisible] = useState(false);
   const [downloadingCard, setDownloadingCard] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
+  const insets = useSafeAreaInsets();
   const cardRef = useRef<View>(null);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isWebDesktop = Platform.OS === "web";
@@ -90,252 +90,53 @@ export function ShareSheet({ visible, onClose, url, title, theme, shareCardData,
     Linking.openURL(`https://wa.me/?text=${msg}`).catch(() => {});
   };
 
-  return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType={isWebDesktop ? "fade" : "slide"}
-      onRequestClose={onClose}
-      statusBarTranslucent
+  const button = (label: string, icon: keyof typeof Ionicons.glyphMap, onPress: () => void, primary?: boolean) => (
+    <Pressable
+      onPress={onPress}
+      disabled={downloadingCard}
+      accessibilityRole="button"
+      style={({ pressed }) => ({ minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, borderRadius: 16, backgroundColor: primary ? theme.buttonBackground : theme.card, borderWidth: primary ? 0 : 2, borderColor: theme.text, opacity: downloadingCard ? 0.6 : pressed ? 0.8 : 1 })}
     >
-      <Pressable
-        style={{
-          flex: 1,
-          backgroundColor: "rgba(0,0,0,0.55)",
-          justifyContent: isWebDesktop ? "center" : "flex-end",
-          alignItems: isWebDesktop ? "center" : "stretch",
-        }}
-        onPress={onClose}
-      >
-        <Pressable onPress={(e) => e.stopPropagation()}>
-          <View
-            style={{
-              backgroundColor: theme.card,
-              borderTopLeftRadius: 24,
-              borderTopRightRadius: 24,
-              borderBottomLeftRadius: isWebDesktop ? 20 : 0,
-              borderBottomRightRadius: isWebDesktop ? 20 : 0,
-              maxHeight: windowHeight * 0.85,
-              ...(isWebDesktop ? { width: 420, maxWidth: "95vw" as any } : {}),
-            }}
-          >
-            <ScrollView
-              contentContainerStyle={{
-                paddingHorizontal: 24,
-                paddingTop: isWebDesktop ? 20 : 12,
-                paddingBottom: isWebDesktop ? 24 : Platform.OS === "ios" ? 40 : 28,
-                gap: 20,
-              }}
-            >
-              {/* Handle — only on native bottom sheet */}
-              {!isWebDesktop && (
-                <View
-                  style={{
-                    width: 40,
-                    height: 4,
-                    backgroundColor: theme.border,
-                    borderRadius: 2,
-                    alignSelf: "center",
-                  }}
-                />
-              )}
+      <Ionicons name={icon} size={20} color={primary ? theme.buttonText : theme.text} />
+      <Text style={{ color: primary ? theme.buttonText : theme.text, fontSize: 16, fontWeight: "800" }}>{label}</Text>
+    </Pressable>
+  );
 
-              <Text
-                style={{ color: theme.text, fontWeight: "800", fontSize: 17, textAlign: "center" }}
-              >
-                Compartir perfil
-              </Text>
-
-              {/* QR Code */}
-              {QRCode && (
-                <View style={{ alignItems: "center", gap: 8 }}>
-                  <View
-                    style={{
-                      backgroundColor: "#FFFFFF",
-                      padding: 12,
-                      borderRadius: 16,
-                      shadowColor: "#000",
-                      shadowOpacity: 0.08,
-                      shadowRadius: 12,
-                      shadowOffset: { width: 0, height: 4 },
-                    }}
-                  >
-                    <QRCode value={url} size={160} color="#111827" backgroundColor="#FFFFFF" />
-                  </View>
-                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                    Escaneá para abrir el perfil
-                  </Text>
-                </View>
-              )}
-
-              {/* URL preview */}
-              <View
-                style={{
-                  backgroundColor: theme.inputBackground ?? theme.background,
-                  borderRadius: 10,
-                  padding: 10,
-                  borderWidth: 1,
-                  borderColor: theme.border,
-                }}
-              >
-                <Text style={{ color: theme.textMuted, fontSize: 12 }} numberOfLines={1}>
-                  {url}
-                </Text>
-              </View>
-
-              {/* Action buttons */}
-              <View style={{ flexDirection: "row", gap: 12 }}>
-                {/* Copy / Share */}
-                <TouchableOpacity
-                  onPress={handleCopy}
-                  style={{
-                    flex: 1,
-                    backgroundColor: copied ? "#10B981" : theme.inputBackground ?? theme.background,
-                    borderRadius: 14,
-                    paddingVertical: 14,
-                    alignItems: "center",
-                    gap: 6,
-                    borderWidth: copied ? 0 : 1,
-                    borderColor: theme.border,
-                  }}
-                >
-                  <Ionicons
-                    name={copied ? "checkmark-circle" : Platform.OS === "web" ? "copy-outline" : "share-outline"}
-                    size={24}
-                    color={copied ? "#fff" : theme.text}
-                  />
-                  <Text
-                    style={{
-                      color: copied ? "#fff" : theme.text,
-                      fontSize: 13,
-                      fontWeight: "700",
-                    }}
-                  >
-                    {copied ? "¡Copiado!" : Platform.OS === "web" ? "Copiar link" : "Compartir"}
-                  </Text>
-                </TouchableOpacity>
-
-                {/* WhatsApp */}
-                <TouchableOpacity
-                  onPress={handleWhatsApp}
-                  style={{
-                    flex: 1,
-                    backgroundColor: "#25D366",
-                    borderRadius: 14,
-                    paddingVertical: 14,
-                    alignItems: "center",
-                    gap: 6,
-                  }}
-                >
-                  <Ionicons name="logo-whatsapp" size={24} color="#fff" />
-                  <Text style={{ color: "#fff", fontSize: 13, fontWeight: "700" }}>WhatsApp</Text>
-                </TouchableOpacity>
-
-                {/* Native share extra (web only shows copy+wa) */}
-                {Platform.OS === "web" && (
-                  <TouchableOpacity
-                    onPress={() => Linking.openURL(url).catch(() => {})}
-                    style={{
-                      flex: 1,
-                      backgroundColor: theme.inputBackground ?? theme.background,
-                      borderRadius: 14,
-                      paddingVertical: 14,
-                      alignItems: "center",
-                      gap: 6,
-                      borderWidth: 1,
-                      borderColor: theme.border,
-                    }}
-                  >
-                    <Ionicons name="open-outline" size={24} color={theme.text} />
-                    <Text style={{ color: theme.text, fontSize: 13, fontWeight: "700" }}>Abrir</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {/* Download branded card (WhatsApp Status / Instagram Story) */}
-              {shareCardData && (
-                <View style={{ gap: 12 }}>
-                  {!cardVisible ? (
-                    <TouchableOpacity
-                      onPress={() => setCardVisible(true)}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 8,
-                        backgroundColor: theme.inputBackground ?? theme.background,
-                        borderRadius: 14,
-                        paddingVertical: 14,
-                        borderWidth: 1,
-                        borderColor: theme.border,
-                      }}
-                    >
-                      <Ionicons name="image-outline" size={20} color={theme.text} />
-                      <Text style={{ color: theme.text, fontSize: 13, fontWeight: "700" }}>
-                        Descargar tarjeta
-                      </Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <View style={{ alignItems: "center", gap: 10 }}>
-                      <View style={{ borderRadius: 16, overflow: "hidden" }}>
-                        <ShareCard
-                          ref={cardRef}
-                          qrValue={url}
-                          width={cardWidth}
-                          agencyName={shareCardData.agencyName}
-                          logoUrl={shareCardData.logoUrl}
-                          city={shareCardData.city}
-                          province={shareCardData.province}
-                          rating={shareCardData.rating}
-                          reviewCount={shareCardData.reviewCount}
-                          vehicles={shareCardData.vehicles}
-                        />
-                      </View>
-
-                      {cardError && (
-                        <Text style={{ color: "#EF4444", fontSize: 12, textAlign: "center" }}>
-                          {cardError}
-                        </Text>
-                      )}
-
-                      <TouchableOpacity
-                        onPress={handleConfirmDownload}
-                        disabled={downloadingCard}
-                        style={{
-                          width: "100%",
-                          flexDirection: "row",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          gap: 8,
-                          backgroundColor: theme.accent,
-                          borderRadius: 14,
-                          paddingVertical: 14,
-                          opacity: downloadingCard ? 0.6 : 1,
-                        }}
-                      >
-                        {downloadingCard ? (
-                          <ActivityIndicator color="#fff" size="small" />
-                        ) : (
-                          <Ionicons name="download-outline" size={20} color="#fff" />
-                        )}
-                        <Text style={{ color: "#fff", fontSize: 13, fontWeight: "700" }}>
-                          {downloadingCard ? "Generando..." : "Confirmar descarga"}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  )}
-                </View>
-              )}
-
-              <TouchableOpacity onPress={onClose} style={{ alignItems: "center", paddingVertical: 4 }}>
-                <Text style={{ color: theme.textMuted, fontWeight: "600", fontSize: 14 }}>
-                  Cerrar
-                </Text>
-              </TouchableOpacity>
-            </ScrollView>
+  return (
+    <Modal visible={visible} transparent animationType={isWebDesktop ? "fade" : "slide"} onRequestClose={onClose} statusBarTranslucent>
+      <View style={{ flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(17,24,39,0.55)" }}>
+        <Pressable style={{ flex: 1, minHeight: 40 }} onPress={onClose} accessibilityRole="button" accessibilityLabel="Cerrar" />
+        <View style={{ flexShrink: 1, width: "100%", maxWidth: 560, maxHeight: windowHeight * 0.9, alignSelf: "center", borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: theme.card }}>
+          <View style={{ flexDirection: "row", alignItems: "center", paddingTop: 10, paddingLeft: 20, paddingRight: 10 }}>
+            <Text accessibilityRole="header" style={{ flex: 1, color: theme.title, fontSize: 22, fontWeight: "800", letterSpacing: -0.6 }}>Compartir</Text>
+            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Cerrar" style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+              <Ionicons name="close" size={24} color={theme.text} />
+            </Pressable>
           </View>
-        </Pressable>
-      </Pressable>
+          <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 12 }}>
+            {QRCode && !cardVisible && (
+              <View style={{ alignItems: "center", gap: 8, paddingBottom: 6 }}>
+                <View style={{ backgroundColor: "#FFFFFF", padding: 14, borderRadius: 20, borderWidth: 1, borderColor: theme.border }}>
+                  <QRCode value={url} size={160} color="#111827" backgroundColor="#FFFFFF" />
+                </View>
+                <Text style={{ color: theme.textMuted, fontSize: 15 }}>Que lo escaneen con la cámara</Text>
+              </View>
+            )}
+            {!cardVisible && button("Mandar por WhatsApp", "logo-whatsapp", handleWhatsApp, true)}
+            {!cardVisible && button(copied ? "Copiado" : Platform.OS === "web" ? "Copiar el link" : "Más opciones", copied ? "checkmark" : Platform.OS === "web" ? "copy-outline" : "share-outline", handleCopy)}
+            {shareCardData && !cardVisible && button("Imagen para historias", "image-outline", () => setCardVisible(true))}
+            {shareCardData && cardVisible && (
+              <>
+                <View style={{ alignSelf: "center", borderRadius: 16, overflow: "hidden" }}>
+                  <ShareCard ref={cardRef} qrValue={url} width={cardWidth} {...shareCardData} />
+                </View>
+                {!!cardError && <Text accessibilityRole="alert" style={{ color: theme.error, fontSize: 15, textAlign: "center" }}>{cardError}</Text>}
+                {button(downloadingCard ? "Preparando la imagen…" : "Guardar o compartir", "download-outline", handleConfirmDownload, true)}
+              </>
+            )}
+          </ScrollView>
+        </View>
+      </View>
     </Modal>
   );
 }

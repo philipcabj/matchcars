@@ -12,11 +12,11 @@ import {
   Image,
   Linking,
   Platform,
-  Text,
   TouchableOpacity,
   useWindowDimensions,
   View,
 } from "react-native";
+import { Text } from "@/components/ui/Text";
 
 // Standalone, iframe-friendly widget for an agency's own external website.
 // Deliberately does NOT reuse app/(screens)/user-profile/[uid].tsx's internal

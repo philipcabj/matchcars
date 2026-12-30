@@ -1,7 +1,8 @@
 import { useTheme } from '@/contexts/ThemeContext';
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { Linking, Platform, Text, TouchableOpacity, View } from 'react-native';
+import { Linking, Platform, TouchableOpacity, View } from "react-native";
+import { Text } from "@/components/ui/Text";
 import { trackEvent } from '@/lib/analytics';
 
 export const DownloadAppBanner = ({ compact = false, message = "Para contactar al vendedor", floating = false, deepLink }: { compact?: boolean, message?: string, floating?: boolean, deepLink?: string }) => {
